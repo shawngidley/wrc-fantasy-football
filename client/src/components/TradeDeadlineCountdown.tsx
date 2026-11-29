@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { TRADE_DEADLINE_LABEL, countdownParts, isTradeDeadlinePassed } from "@shared/tradeDeadline";
+import { isTradeDeadlineBannerVisible } from "@/lib/tradeDeadlineBanner";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -18,6 +19,10 @@ export default function TradeDeadlineCountdown() {
   }, []);
 
   const passed = isTradeDeadlinePassed(now);
+  // The "deadline has passed" notice clears when the lineup week flips
+  // (Tuesday 9am ET) after the deadline's week. Both hooks above run first, so
+  // this early return never changes the hook order.
+  if (!isTradeDeadlineBannerVisible(now)) return null;
   const { days, hours, minutes, seconds } = countdownParts(now);
   const urgent = !passed && days === 0 && hours < 3;
   const units: Array<[string, string]> = [[String(days), "days"], [pad(hours), "hrs"], [pad(minutes), "min"], [pad(seconds), "sec"]];

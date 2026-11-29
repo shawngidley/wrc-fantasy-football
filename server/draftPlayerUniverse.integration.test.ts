@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TRADE_DEADLINE_MS } from "../shared/tradeDeadline";
 
 const { from, readWrcTeamSession, releaseUnprotectedPlayers } = vi.hoisted(() => ({
   from: vi.fn(),
@@ -266,26 +267,58 @@ describe("validated comprehensive draft player universe", () => {
   });
 
   it("creates a valid player trade proposal when the recipient uses the canonical database team ID", async () => {
-    const { proposalInsert } = configureTradeProposalDatabase();
-    const caller = appRouter.createCaller({ req: {} as never, res: {} as never, user: null });
+    // createTradeProposal is gated on the real trade deadline, so without a
+    // pinned clock this test passes until Nov 26 2026 and fails every day
+    // after. Pinned to the day before: the subject here is player-name
+    // validation and team-id resolution, not the deadline, which has its own
+    // tests in shared/tradeDeadline.test.ts.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(TRADE_DEADLINE_MS - 24 * 60 * 60 * 1000);
+    try {
+      const { proposalInsert } = configureTradeProposalDatabase();
+      const caller = appRouter.createCaller({ req: {} as never, res: {} as never, user: null });
 
-    await expect(caller.league.createTradeProposal({
-      toTeamId: "team-dan",
-      givePlayerNames: ["Tua Tagovailoa"],
-      receivePlayerNames: ["Javonte Williams"],
-      giveFaab: 0,
-      receiveFaab: 0,
-      givePicks: [],
-      receivePicks: [],
-      note: "Let's make a trade.",
-      counterToId: null,
-    })).resolves.toMatchObject({ id: "proposal-1", recipientName: "Legion of Doom", isCounter: false });
+      await expect(caller.league.createTradeProposal({
+        toTeamId: "team-dan",
+        givePlayerNames: ["Tua Tagovailoa"],
+        receivePlayerNames: ["Javonte Williams"],
+        giveFaab: 0,
+        receiveFaab: 0,
+        givePicks: [],
+        receivePicks: [],
+        note: "Let's make a trade.",
+        counterToId: null,
+      })).resolves.toMatchObject({ id: "proposal-1", recipientName: "Legion of Doom", isCounter: false });
 
-    expect(proposalInsert).toHaveBeenCalledWith(expect.objectContaining({
-      from_team_id: "team-shawn",
-      to_team_id: "team-dan",
-      give_player_ids: ["Tua Tagovailoa"],
-      receive_player_ids: ["Javonte Williams"],
-    }));
+      expect(proposalInsert).toHaveBeenCalledWith(expect.objectContaining({
+        from_team_id: "team-shawn",
+        to_team_id: "team-dan",
+        give_player_ids: ["Tua Tagovailoa"],
+        receive_player_ids: ["Javonte Williams"],
+      }));
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  // The gate itself, so the clock pinned above can never hide it going missing.
+  it("refuses a trade proposal once the deadline has passed", async () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(TRADE_DEADLINE_MS + 1000);
+    try {
+      configureTradeProposalDatabase();
+      const caller = appRouter.createCaller({ req: {} as never, res: {} as never, user: null });
+      await expect(caller.league.createTradeProposal({
+        toTeamId: "team-dan",
+        givePlayerNames: ["Tua Tagovailoa"],
+        receivePlayerNames: ["Javonte Williams"],
+        giveFaab: 0,
+        receiveFaab: 0,
+        givePicks: [],
+        receivePicks: [],
+        note: "Too late.",
+        counterToId: null,
+      })).rejects.toThrow(/trade deadline passed/i);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
