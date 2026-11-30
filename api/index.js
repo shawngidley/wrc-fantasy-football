@@ -82474,11 +82474,16 @@ function calculateWrcKickerPoints(events, rawStats) {
 function parseEspnDefenseSpecialTeamsTouchdowns(summary) {
   const root = summary;
   if (!root || !Array.isArray(root.scoringPlays)) return null;
-  const drives = Array.isArray(root.drives?.previous) ? root.drives.previous : [];
+  const drives = [
+    ...Array.isArray(root.drives?.previous) ? root.drives.previous : [],
+    ...root.drives?.current ? [root.drives.current] : []
+  ];
   const counts = /* @__PURE__ */ new Map();
   const seen = /* @__PURE__ */ new Set();
   for (const play of root.scoringPlays) {
-    if (!isDefenseOrSpecialTeamsTouchdown(play, drives)) continue;
+    const verdict = classifyDefenseOrSpecialTeamsTouchdown(play, drives);
+    if (verdict === "unknown") return null;
+    if (verdict !== "counted") continue;
     const team = (play.team?.abbreviation ?? "").trim().toUpperCase();
     if (!team) continue;
     const key = play.id !== void 0 && play.id !== null && String(play.id) !== "" ? `id:${play.id}` : `text:${team}|${play.text ?? ""}|${seen.size}`;
@@ -82504,15 +82509,19 @@ function scoredOnOwnOffensiveDrive(play, drives) {
   }
   return void 0;
 }
-function isDefenseOrSpecialTeamsTouchdown(play, drives = []) {
-  if (play.scoringType?.name !== void 0 && play.scoringType.name.toLowerCase() !== "touchdown") return false;
+function classifyDefenseOrSpecialTeamsTouchdown(play, drives = []) {
+  if (play.scoringType?.name !== void 0 && play.scoringType.name.toLowerCase() !== "touchdown") return "not";
   const type = (play.type?.text ?? "").trim().toLowerCase();
-  if (OFFENSIVE_SCORE_TYPE.test(type)) return false;
+  if (OFFENSIVE_SCORE_TYPE.test(type)) return "not";
   const text = (play.text ?? "").toLowerCase();
-  if (NOT_A_TOUCHDOWN.test(text) || NOT_A_TOUCHDOWN.test(type)) return false;
-  if (DEFENSE_RETURN_TEXT.test(text)) return true;
-  if (ENDZONE_RECOVERY_TEXT.test(text)) return scoredOnOwnOffensiveDrive(play, drives) === false;
-  return false;
+  if (NOT_A_TOUCHDOWN.test(text) || NOT_A_TOUCHDOWN.test(type)) return "not";
+  if (DEFENSE_RETURN_TEXT.test(text)) return "counted";
+  if (ENDZONE_RECOVERY_TEXT.test(text)) {
+    const ownDrive = scoredOnOwnOffensiveDrive(play, drives);
+    if (ownDrive === void 0) return "unknown";
+    return ownDrive ? "not" : "counted";
+  }
+  return "not";
 }
 function applyEspnDefenseTouchdowns(existingDefense, espnTotal) {
   if (espnTotal === void 0) return existingDefense;

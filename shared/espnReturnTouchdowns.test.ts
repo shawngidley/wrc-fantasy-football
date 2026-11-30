@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyEspnDefenseTouchdowns,
+  classifyDefenseOrSpecialTeamsTouchdown,
   isDefenseOrSpecialTeamsTouchdown,
   parseEspnDefenseSpecialTeamsTouchdowns,
 } from "./espnReturnTouchdowns";
@@ -204,5 +205,166 @@ describe("applyEspnDefenseTouchdowns", () => {
     const before = calcFantasyPoints({ Defense: doubled } as never, "DST");
     const after = calcFantasyPoints({ Defense: applyEspnDefenseTouchdowns(doubled, 1) } as never, "DST");
     expect(before - after).toBe(6);
+  });
+});
+
+
+/**
+ * A bare fumble recovery we cannot attribute must make the whole game decline
+ * to answer, rather than hand that team a zero.
+ *
+ * The bug this prevents, found in a sibling league: a recovery with no return
+ * was classified "not a touchdown", the team got an explicit 0, and that 0
+ * replaced the provider's correct count -- costing a real defensive touchdown
+ * all 6 of its points. Here the text and type are not the weak link (nothing
+ * requires the word "touchdown"); the drive lookup is. ESPN does not always
+ * give us drives: a live summary of a game whose first drive is still running
+ * carries `drives: {}` outright, so a defensive score can be readable in
+ * scoringPlays before any drive is there to place it in.
+ *
+ * Every play below is real, captured from ESPN.
+ */
+describe("a bare recovery that cannot be placed in a drive", () => {
+  // DEN @ PIT, 2026-11-27. Watt's recovery scored with no return at all, so the
+  // text cannot say whose end zone it was -- possession has to settle it.
+  const watt = {
+    id: "401873083512",
+    type: { text: "Sack Opp Fumble Recovery" },
+    text: "T.J. Watt Fumble Recovery in End Zone (Chris Boswell Kick)",
+    team: { abbreviation: "PIT" },
+    scoringType: { name: "touchdown" },
+  };
+  const wattDrive = {
+    team: { abbreviation: "DEN" },
+    plays: [{ id: "401873083460" }, { id: "401873083489" }, { id: "401873083512" }],
+  };
+  const pitOffensiveTd = {
+    id: "401873083999",
+    type: { text: "Rushing Touchdown" },
+    text: "Jaylen Warren 3 Yd Rush (Chris Boswell Kick)",
+    team: { abbreviation: "PIT" },
+    scoringType: { name: "touchdown" },
+  };
+
+  it("counts Watt's recovery when the drive is there to place it in", () => {
+    const counts = parseEspnDefenseSpecialTeamsTouchdowns({
+      scoringPlays: [watt, pitOffensiveTd],
+      drives: { previous: [wattDrive] },
+    });
+    expect(counts?.get("PIT")).toBe(1);
+  });
+
+  it("places it from the drive still in progress, not only from previous ones", () => {
+    const counts = parseEspnDefenseSpecialTeamsTouchdowns({
+      scoringPlays: [watt],
+      drives: { previous: [], current: wattDrive },
+    });
+    expect(counts?.get("PIT")).toBe(1);
+  });
+
+  // The heart of it: null, not a map with PIT at 0.
+  it("returns null for the whole game when no drives are given", () => {
+    expect(parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [watt], drives: {} })).toBeNull();
+    expect(parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [watt] })).toBeNull();
+    expect(parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [watt], drives: { previous: [] } })).toBeNull();
+  });
+
+  it("returns null when the drives given do not contain the play", () => {
+    const otherDrive = { team: { abbreviation: "DEN" }, plays: [{ id: "999" }] };
+    expect(parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [watt], drives: { previous: [otherDrive] } })).toBeNull();
+  });
+
+  // Declining the game has to mean the provider's number survives everywhere,
+  // which is what applyEspnDefenseTouchdowns does with an absent entry.
+  it("leaves the provider's count in place for every team in the declined game", () => {
+    const counts = parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [watt, pitOffensiveTd], drives: {} });
+    expect(counts).toBeNull();
+    const providerLine = { defTD: "1", defensiveOrSpecialTeamsTds: "1", sacks: "4" };
+    expect(applyEspnDefenseTouchdowns(providerLine, counts?.get("PIT"))).toBe(providerLine);
+  });
+
+  // WSH @ ARI, 2026-11-29. Typed "Kickoff", which says nothing, but the TEXT
+  // names a fumble return -- so this is settled without any drive and must
+  // still count when drives are missing. This is why the fix cannot be "give up
+  // whenever drives are absent".
+  it("still counts Magee's fumble return with no drives at all", () => {
+    const magee = {
+      id: "4018730923228",
+      type: { text: "Kickoff" },
+      text: "Jordan Magee 24 Yd Fumble Return (Drew Stevens Kick)",
+      team: { abbreviation: "WSH" },
+      scoringType: { name: "touchdown" },
+    };
+    expect(parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [magee], drives: {} })?.get("WSH")).toBe(1);
+    expect(classifyDefenseOrSpecialTeamsTouchdown(magee, [])).toBe("counted");
+  });
+
+  // ARI @ DAL, 2026-11-01. A Dallas TIGHT END recovering a teammate's fumble in
+  // Dallas's own end zone: an offensive score, and ESPN types it exactly like a
+  // defensive one. Placeable, so it is a definite "not" -- never "unknown", and
+  // so it must not make the game decline.
+  it("still excludes Mitchell's recovery on Dallas's own drive, and answers the game", () => {
+    const mitchell = {
+      id: "401873024839",
+      type: { text: "Fumble Return Touchdown" },
+      text: "James Mitchell 0 Yd Fumble Recovery (Brandon Aubrey Kick)",
+      team: { abbreviation: "DAL" },
+      scoringType: { name: "touchdown" },
+    };
+    const dalDrive = {
+      team: { abbreviation: "DAL" },
+      plays: [{ id: "401873024809" }, { id: "401873024839" }, { id: "401873024889" }],
+    };
+    expect(classifyDefenseOrSpecialTeamsTouchdown(mitchell, [dalDrive])).toBe("not");
+    const counts = parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [mitchell], drives: { previous: [dalDrive] } });
+    expect(counts).not.toBeNull();
+    expect(counts?.has("DAL")).toBe(false);
+  });
+
+  // A kick is not a recovery, so it reaches no branch that needs a drive and
+  // can never make a game decline -- even stripped of its type and scoringType,
+  // which is the hardest form of the case.
+  it("excludes a bare extra point, with or without drives", () => {
+    for (const kick of [
+      { id: "401873083513", text: "Chris Boswell Kick", team: { abbreviation: "PIT" } },
+      { id: "401873083514", type: { text: "Extra Point Good" }, text: "Chris Boswell Kick", team: { abbreviation: "PIT" }, scoringType: { name: "extra-point" } },
+    ]) {
+      expect(classifyDefenseOrSpecialTeamsTouchdown(kick, []), kick.text).toBe("not");
+      const counts = parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [kick], drives: {} });
+      expect(counts).not.toBeNull();
+      expect(counts?.size).toBe(0);
+    }
+  });
+
+  it("declines the game if ANY play is unplaceable, even alongside a countable one", () => {
+    const magee = {
+      id: "4018730923228", type: { text: "Kickoff" },
+      text: "Jordan Magee 24 Yd Fumble Return (Drew Stevens Kick)",
+      team: { abbreviation: "WSH" }, scoringType: { name: "touchdown" },
+    };
+    expect(parseEspnDefenseSpecialTeamsTouchdowns({ scoringPlays: [magee, watt], drives: {} })).toBeNull();
+  });
+});
+
+describe("classifyDefenseOrSpecialTeamsTouchdown", () => {
+  it("keeps isDefenseOrSpecialTeamsTouchdown reading 'unknown' as not a touchdown", () => {
+    const watt = {
+      id: "401873083512", type: { text: "Sack Opp Fumble Recovery" },
+      text: "T.J. Watt Fumble Recovery in End Zone (Chris Boswell Kick)",
+      team: { abbreviation: "PIT" }, scoringType: { name: "touchdown" },
+    };
+    expect(classifyDefenseOrSpecialTeamsTouchdown(watt, [])).toBe("unknown");
+    expect(isDefenseOrSpecialTeamsTouchdown(watt, [])).toBe(false);
+  });
+
+  it("never says 'unknown' for a play that needs no drive", () => {
+    for (const play of [
+      { text: "Myles Price 99 Yd Kickoff Return (Will Reichard Kick)", scoringType: { name: "touchdown" } },
+      { text: "Riley Patterson 28 Yd Field Goal", scoringType: { name: "field-goal" } },
+      { text: "Team Safety", scoringType: { name: "safety" } },
+      { type: { text: "Passing Touchdown" }, text: "Eli Raridon 2 Yd pass from Drake Maye", scoringType: { name: "touchdown" } },
+    ]) {
+      expect(classifyDefenseOrSpecialTeamsTouchdown(play, []), play.text).not.toBe("unknown");
+    }
   });
 });

@@ -41,15 +41,31 @@ export type EspnScoringPlay = {
  */
 export function parseEspnDefenseSpecialTeamsTouchdowns(summary: unknown): Map<string, number> | null {
   const root = summary as
-    | { scoringPlays?: EspnScoringPlay[]; drives?: { previous?: EspnDrive[] } }
+    | { scoringPlays?: EspnScoringPlay[]; drives?: { previous?: EspnDrive[]; current?: EspnDrive } }
     | null
     | undefined;
   if (!root || !Array.isArray(root.scoringPlays)) return null;
-  const drives = Array.isArray(root.drives?.previous) ? root.drives!.previous! : [];
+  // The drive in progress is not in `previous` yet, and a defensive score can
+  // be read off scoringPlays before its drive closes -- live, the summary of a
+  // game whose first drive is still running carries `drives: {}` outright. So
+  // look in both before concluding a play cannot be placed.
+  const drives = [
+    ...(Array.isArray(root.drives?.previous) ? root.drives!.previous! : []),
+    ...(root.drives?.current ? [root.drives.current] : []),
+  ];
   const counts = new Map<string, number>();
   const seen = new Set<string>();
   for (const play of root.scoringPlays) {
-    if (!isDefenseOrSpecialTeamsTouchdown(play, drives)) continue;
+    const verdict = classifyDefenseOrSpecialTeamsTouchdown(play, drives);
+    // "unknown" means a bare fumble recovery whose drive we could not find, so
+    // we cannot say whose end zone it was. Returning counts anyway would give
+    // this team an explicit 0 that REPLACES the provider's correct number and
+    // silently costs a real touchdown its 6 points. Give up on the whole game
+    // instead: null means "ESPN did not tell us", and every caller then keeps
+    // the provider's figures. Losing the override for one game is the cheap
+    // failure; inventing a zero is the expensive one.
+    if (verdict === "unknown") return null;
+    if (verdict !== "counted") continue;
     const team = (play.team?.abbreviation ?? "").trim().toUpperCase();
     if (!team) continue;
     const key =
@@ -125,18 +141,52 @@ function scoredOnOwnOffensiveDrive(play: EspnScoringPlay, drives: EspnDrive[]): 
   return undefined;
 }
 
-/** A scoring play the defense or special teams produced, worth +6 to the D/ST. */
-export function isDefenseOrSpecialTeamsTouchdown(play: EspnScoringPlay, drives: EspnDrive[] = []): boolean {
-  if (play.scoringType?.name !== undefined && play.scoringType.name.toLowerCase() !== "touchdown") return false;
+/**
+ * What a scoring play is, as far as D/ST touchdowns go:
+ *
+ *  - "counted"  a touchdown the defense or special teams produced, +6.
+ *  - "not"      definitely not one: a field goal, a safety, an offensive score.
+ *  - "unknown"  a bare fumble recovery we cannot attribute, because the play is
+ *               in no drive we were given. The text cannot say whose end zone
+ *               it was, so neither counting it nor zeroing it is defensible --
+ *               the caller has to decline to answer for the game.
+ *
+ * Only the bare-recovery branch can return "unknown". A play whose text names a
+ * return or a blocked kick is settled on the text alone and never needs a
+ * drive, which is what keeps Jordan Magee's week 12 fumble return (typed
+ * "Kickoff", of all things) counting even with no drives at all.
+ */
+export type DefenseTouchdownVerdict = "counted" | "not" | "unknown";
+
+export function classifyDefenseOrSpecialTeamsTouchdown(
+  play: EspnScoringPlay,
+  drives: EspnDrive[] = [],
+): DefenseTouchdownVerdict {
+  if (play.scoringType?.name !== undefined && play.scoringType.name.toLowerCase() !== "touchdown") return "not";
   const type = (play.type?.text ?? "").trim().toLowerCase();
-  if (OFFENSIVE_SCORE_TYPE.test(type)) return false;
+  if (OFFENSIVE_SCORE_TYPE.test(type)) return "not";
   const text = (play.text ?? "").toLowerCase();
-  if (NOT_A_TOUCHDOWN.test(text) || NOT_A_TOUCHDOWN.test(type)) return false;
+  if (NOT_A_TOUCHDOWN.test(text) || NOT_A_TOUCHDOWN.test(type)) return "not";
   // An explicit return or blocked kick is unambiguous on the text alone.
-  if (DEFENSE_RETURN_TEXT.test(text)) return true;
+  if (DEFENSE_RETURN_TEXT.test(text)) return "counted";
   // A bare end-zone recovery is only the D/ST's if the other team had the ball.
-  if (ENDZONE_RECOVERY_TEXT.test(text)) return scoredOnOwnOffensiveDrive(play, drives) === false;
-  return false;
+  if (ENDZONE_RECOVERY_TEXT.test(text)) {
+    const ownDrive = scoredOnOwnOffensiveDrive(play, drives);
+    if (ownDrive === undefined) return "unknown";
+    return ownDrive ? "not" : "counted";
+  }
+  return "not";
+}
+
+/**
+ * A scoring play the defense or special teams produced, worth +6 to the D/ST.
+ *
+ * Treats "unknown" as not a touchdown, which is right for a per-play question
+ * but NOT for building a game's counts -- see
+ * parseEspnDefenseSpecialTeamsTouchdowns, which handles it separately.
+ */
+export function isDefenseOrSpecialTeamsTouchdown(play: EspnScoringPlay, drives: EspnDrive[] = []): boolean {
+  return classifyDefenseOrSpecialTeamsTouchdown(play, drives) === "counted";
 }
 
 /**
