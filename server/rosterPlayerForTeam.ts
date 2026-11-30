@@ -6,6 +6,8 @@ export interface PlayersRow {
   team_id: string | null;
   name: string;
   dropped_at: string | null;
+  /** Used only to break a tie between rows that normalize to the same name. */
+  created_at?: string | null;
 }
 
 /**
@@ -20,19 +22,85 @@ export function makePlayerId(teamId: string, playerName: string): string {
 }
 
 /**
+ * Ranks two players rows that normalize to the SAME name, best first.
+ *
+ * A rostered row always beats an unrostered one, and among equals the most
+ * recently created wins. Both halves matter:
+ *
+ *  - The league has real duplicates. The 49ers defense has two rows --
+ *    "San Francisco 49ers" (created 2026-08-04, Jason's, dropped 2026-10-15)
+ *    and "SF 49ers" (created 2026-10-18, Dan's, current) -- because a pickup
+ *    creates a new row named from the draft pool rather than reusing the
+ *    dropped one, and the pool's D/ST names were shortened between those
+ *    dates. Both normalize to "sf49ers".
+ *  - Reading the stale one is not cosmetic. findPlayerRowByName feeds the FAAB
+ *    award's `playerAlreadyRostered` check and the bid-validation path: resolve
+ *    to the orphan, whose team_id is null, and a defense another team is
+ *    currently holding looks like a free agent. The bid is awarded, the orphan
+ *    row gets the team_id, and two rows then claim one defense -- with the
+ *    "already on another WRC roster" guard bypassed.
+ *
+ * Preferring the rostered row makes ownership the answer rather than whichever
+ * row the database happened to return first.
+ */
+function compareRowPreference(a: PlayersRow, b: PlayersRow): number {
+  const rostered = Number(Boolean(b.team_id)) - Number(Boolean(a.team_id));
+  if (rostered !== 0) return rostered;
+  const created = String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""));
+  if (created !== 0) return created;
+  // Last resort, so the answer never depends on input order at all.
+  return String(a.id).localeCompare(String(b.id));
+}
+
+/**
  * Finds the players row for a name using the league-wide normalizer, so
  * "TB Buccaneers" finds "Tampa Bay Buccaneers", "Deebo Samuel Sr." finds
  * "Deebo Samuel", and a stray line break or double space in a stored name
  * doesn't cause a miss. Only rows already held in `rows` are searched, so
  * callers fetch once and reuse across a batch.
+ *
+ * Where several rows normalize alike, the rostered one wins and the newest
+ * breaks any remaining tie -- see compareRowPreference. This does NOT rely on
+ * loadPlayerRows having ordered them: callers assemble row lists of their own,
+ * so the preference is applied here too rather than trusted from upstream.
  */
 export function findPlayerRowByName(rows: PlayersRow[], name: string): PlayersRow | null {
   const target = normalizePlayerName(name);
-  return rows.find(row => normalizePlayerName(row.name) === target) ?? null;
+  let best: PlayersRow | null = null;
+  for (const row of rows) {
+    if (normalizePlayerName(row.name) !== target) continue;
+    if (!best || compareRowPreference(row, best) < 0) best = row;
+  }
+  return best;
 }
 
+/**
+ * Whether ANY players row matching this name is currently on a roster.
+ *
+ * Deliberately not "does the preferred row have a team_id": with duplicate rows
+ * for one player, the question a free-agent add or a FAAB bid is really asking
+ * is whether anybody holds him, and one orphaned unrostered row must not make a
+ * held player look available. Shared by the bid-validation guard and the award
+ * planner so the two cannot drift apart.
+ */
+export function isPlayerRosteredByName(rows: PlayersRow[], name: string): boolean {
+  const target = normalizePlayerName(name);
+  return rows.some(row => normalizePlayerName(row.name) === target && Boolean(row.team_id));
+}
+
+/**
+ * Every players row, ordered so that a rostered row precedes an unrostered one
+ * and newer precedes older. The ORDER BY is explicit because the result was
+ * otherwise whatever physical order Postgres returned, which changes whenever a
+ * row is updated -- the 49ers orphan's tuple already moved once when it was
+ * dropped. Callers that take the first match must not be at the mercy of that.
+ */
 export async function loadPlayerRows(): Promise<PlayersRow[]> {
-  const { data, error } = await supabaseAdmin.from("players").select("id, team_id, name, dropped_at");
+  const { data, error } = await supabaseAdmin.from("players")
+    .select("id, team_id, name, dropped_at, created_at")
+    .order("team_id", { ascending: true, nullsFirst: false })
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: true });
   if (error) throw new Error(`Unable to load players: ${error.message}`);
   return (data ?? []) as PlayersRow[];
 }

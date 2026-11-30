@@ -13,7 +13,7 @@ import { archiveFantasyProsNews, getArchivedFantasyProsNews, mergeFantasyProsNew
 import { getPublicLeagueTeam, listPublicLeagueTeams, verifyLeagueTeamPin } from "./leagueAuth";
 import { clearWrcTeamSession, readWrcTeamSession, writeWrcTeamSession } from "./wrcTeamSession";
 import { supabaseAdmin } from "./supabaseAdmin";
-import { loadPlayerRows, makePlayerId, rosterPlayerForTeam } from "./rosterPlayerForTeam";
+import { isPlayerRosteredByName, loadPlayerRows, makePlayerId, rosterPlayerForTeam } from "./rosterPlayerForTeam";
 import { resolveLineupsForWeek } from "./lineupResolution";
 import { getLineupDefaultWeek, getFaabBiddingWeek, SCHEDULE_2026 } from "../client/src/lib/scheduleData2026";
 import { isOwnerCutWindowOpen, OWNER_CUT_WINDOW_CLOSED_MESSAGE } from "../shared/ownerCut";
@@ -940,8 +940,6 @@ export const appRouter = router({
         // and the award then threw at roster-placement time and aborted the
         // whole Sun 9/20, 2026 run. Any normalized-matching row that's on a
         // team means the player isn't a free agent.
-        const targetKey = normalizePlayerName(input.playerName);
-        const nameMatches = allPlayers.filter(r => normalizePlayerName(r.name) === targetKey);
         // A bid can be placed the moment a player is cut (as long as the market
         // is open for bidding, checked above). The 48-hour waiver hold is now
         // enforced at AWARD time, not here -- see freeAgentCutRestriction.ts and
@@ -993,7 +991,7 @@ export const appRouter = router({
               : `Bid exceeds your FAAB balance ($${faab} remaining).`
           );
         }
-        if (nameMatches.some(r => r.team_id)) throw new Error("This player is already on a WRC roster.");
+        if (isPlayerRosteredByName(allPlayers, input.playerName)) throw new Error("This player is already on a WRC roster.");
         if ((roster?.length ?? 0) >= 18 && !input.dropPlayerId) throw new Error("Select a player to drop before bidding with a full roster.");
 
         let dropPlayer: { id: string; name: string } | null = null;

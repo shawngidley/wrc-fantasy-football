@@ -80764,12 +80764,28 @@ function makePlayerId(teamId, playerName) {
   const nameSlug = playerName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return `${teamSlug}-${nameSlug}`;
 }
+function compareRowPreference(a, b) {
+  const rostered = Number(Boolean(b.team_id)) - Number(Boolean(a.team_id));
+  if (rostered !== 0) return rostered;
+  const created = String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""));
+  if (created !== 0) return created;
+  return String(a.id).localeCompare(String(b.id));
+}
 function findPlayerRowByName(rows, name) {
   const target = normalizePlayerName(name);
-  return rows.find((row) => normalizePlayerName(row.name) === target) ?? null;
+  let best = null;
+  for (const row of rows) {
+    if (normalizePlayerName(row.name) !== target) continue;
+    if (!best || compareRowPreference(row, best) < 0) best = row;
+  }
+  return best;
+}
+function isPlayerRosteredByName(rows, name) {
+  const target = normalizePlayerName(name);
+  return rows.some((row) => normalizePlayerName(row.name) === target && Boolean(row.team_id));
 }
 async function loadPlayerRows() {
-  const { data, error: error46 } = await supabaseAdmin.from("players").select("id, team_id, name, dropped_at");
+  const { data, error: error46 } = await supabaseAdmin.from("players").select("id, team_id, name, dropped_at, created_at").order("team_id", { ascending: true, nullsFirst: false }).order("created_at", { ascending: false }).order("id", { ascending: true });
   if (error46) throw new Error(`Unable to load players: ${error46.message}`);
   return data ?? [];
 }
@@ -92010,8 +92026,6 @@ var appRouter = router({
       if (teamError || !team) throw new Error(`Unable to load your team for this bid: ${teamError?.message ?? "team not found"}`);
       if (rosterError) throw new Error(`Unable to load your roster for this bid: ${rosterError.message}`);
       if (pendingBidsError) throw new Error(`Unable to load your other pending bids: ${pendingBidsError.message}`);
-      const targetKey = normalizePlayerName(input.playerName);
-      const nameMatches = allPlayers.filter((r) => normalizePlayerName(r.name) === targetKey);
       const faab = Number(team.faab ?? 0);
       const pending = pendingBids ?? [];
       let groupId = null;
@@ -92044,7 +92058,7 @@ var appRouter = router({
           existingCommitted > 0 ? `Bid exceeds your available FAAB. You have $${faab} total, but $${existingCommitted} is already committed to other pending bids -- $${available} available.` : `Bid exceeds your FAAB balance ($${faab} remaining).`
         );
       }
-      if (nameMatches.some((r) => r.team_id)) throw new Error("This player is already on a WRC roster.");
+      if (isPlayerRosteredByName(allPlayers, input.playerName)) throw new Error("This player is already on a WRC roster.");
       if ((roster?.length ?? 0) >= 18 && !input.dropPlayerId) throw new Error("Select a player to drop before bidding with a full roster.");
       let dropPlayer = null;
       if (input.dropPlayerId) {
