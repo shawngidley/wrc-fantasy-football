@@ -1,18 +1,24 @@
 /**
- * Special-teams return touchdowns per team, read from an ESPN game summary.
+ * Defensive and special-teams touchdowns per team, read from an ESPN game
+ * summary, as the authoritative count for WRC D/ST scoring (+6 each).
  *
- * Why this exists: Tank01's D/ST block carries `defTD`, which counts only
- * touchdowns the defense itself scored (interception and fumble returns). A
- * kickoff return, punt return, blocked punt or blocked field goal returned for a
- * score is credited to the returner as a player and never reaches the D/ST line.
- * WRC's published rules award those to the D/ST -- "Defensive/ST Touchdown: +6"
- * on the Rules page -- so this fills the gap the same way field-goal distances
- * are filled in from ESPN. The 2025 static dataset already had to take return
- * touchdowns from nflverse play-by-play for the same reason; 2026 had no
- * equivalent until now.
+ * Why ESPN rather than the stat provider: Tank01's D/ST block carries `defTD`,
+ * which counts only touchdowns the defense itself scored, so a kickoff return,
+ * punt return or blocked kick returned for a score was credited to the returner
+ * as a player and never reached the D/ST line -- WRC's published rules award
+ * those to the D/ST ("Defensive/ST Touchdown: +6" on the Rules page). Worse,
+ * Tank01's combined `defensiveOrSpecialTeamsTds` is not reliable: for
+ * ATL @ MIN on 2026-11-29 it reported 2 for a single touchdown (Myles Price's
+ * 99-yard kickoff return, the only non-offensive score in the game), paying
+ * that defense 12 points instead of 6.
  *
- * Interception and fumble return touchdowns are deliberately NOT counted here.
- * Tank01 already has them in `defTD`, and counting them again would double-score.
+ * So this does not top up the provider's number, it REPLACES it: ESPN's own
+ * scoring-play list is the count. That also makes the operation idempotent --
+ * re-running it on every live poll over a line kept from an earlier poll cannot
+ * accumulate, which a "+= returns" top-up had to guard against with a marker.
+ *
+ * Both the live scoring page and weekly finalization read it, so the two agree
+ * and a change here moves finalized scores and standings, not just the display.
  */
 
 export type EspnScoringPlay = {
@@ -20,43 +26,36 @@ export type EspnScoringPlay = {
   type?: { text?: string; abbreviation?: string };
   text?: string;
   team?: { abbreviation?: string };
+  scoringType?: { name?: string };
 };
 
 /**
- * A scoring play whose type -- or, failing that, its text -- says it was a
- * special-teams return for a touchdown.
+ * ESPN's own count of every defensive or special-teams touchdown, per scoring
+ * team: interception returns, fumble returns, kickoff and punt returns, blocked
+ * kicks returned for a score, and a fumble recovered in the opponent's end zone.
+ * This is the count WRC scores (+6 each).
+ *
+ * Returns null when the summary has no scoringPlays list at all, meaning "ESPN
+ * did not tell us", so callers keep the provider's numbers. An empty list is a
+ * real answer: no scores yet, so every team has zero.
  */
-export function isSpecialTeamsReturnTouchdown(play: EspnScoringPlay): boolean {
-  const type = (play.type?.text ?? "").toLowerCase();
-  const text = (play.text ?? "").toLowerCase();
-  const isTouchdown = type.includes("touchdown") || /\btouchdown\b/.test(text);
-  if (!isTouchdown) return false;
-  const specialTeamsType = /kickoff return|kick return|punt return|blocked punt|blocked field goal|missed field goal return/;
-  // The text phrases it as an action ("returns the kickoff", "punt is BLOCKED")
-  // or as a label ("86 Yd Kickoff Return"), so the text fallback -- used only
-  // when ESPN gave no type -- matches those forms too.
-  const specialTeamsText = /(kickoff|kick|punt)\s+return|returns? the (kickoff|kick|punt)|return of blocked (punt|field goal)|blocked (punt|field goal)|(punt|field goal)[^.]*\bblocked\b|missed field goal return/;
-  return specialTeamsType.test(type) || (type === "" && specialTeamsText.test(text));
-}
-
-/**
- * Counts special-teams return touchdowns per scoring team, keyed by ESPN's
- * abbreviation exactly as given. The caller maps that to WRC's team code.
- */
-export function parseEspnReturnTouchdowns(summary: unknown): Map<string, number> {
-  const root = summary as { scoringPlays?: EspnScoringPlay[] };
+export function parseEspnDefenseSpecialTeamsTouchdowns(summary: unknown): Map<string, number> | null {
+  const root = summary as
+    | { scoringPlays?: EspnScoringPlay[]; drives?: { previous?: EspnDrive[] } }
+    | null
+    | undefined;
+  if (!root || !Array.isArray(root.scoringPlays)) return null;
+  const drives = Array.isArray(root.drives?.previous) ? root.drives!.previous! : [];
   const counts = new Map<string, number>();
   const seen = new Set<string>();
-  for (const play of root.scoringPlays ?? []) {
-    if (!isSpecialTeamsReturnTouchdown(play)) continue;
+  for (const play of root.scoringPlays) {
+    if (!isDefenseOrSpecialTeamsTouchdown(play, drives)) continue;
     const team = (play.team?.abbreviation ?? "").trim().toUpperCase();
     if (!team) continue;
-    // Same lesson as the kicker parser: identify a play by its id, and fall back
-    // to text plus position only when there is none, so two genuinely separate
-    // returns of the same length are not collapsed into one.
-    const key = play.id !== undefined && play.id !== null && String(play.id) !== ""
-      ? `id:${play.id}`
-      : `text:${team}|${play.text ?? ""}|${seen.size}`;
+    const key =
+      play.id !== undefined && play.id !== null && String(play.id) !== ""
+        ? `id:${play.id}`
+        : `text:${team}|${play.text ?? ""}|${seen.size}`;
     if (seen.has(key)) continue;
     seen.add(key);
     counts.set(team, (counts.get(team) ?? 0) + 1);
@@ -64,49 +63,92 @@ export function parseEspnReturnTouchdowns(summary: unknown): Map<string, number>
   return counts;
 }
 
-/** Marks a defense line this has already been applied to, and remembers what the
- * provider itself reported, so re-applying on a later poll recomputes rather
- * than accumulates. */
-const BASELINE_KEY = "espnReturnTdBaseline";
+/** Scoring-play types that are an OFFENSIVE score, however the text reads. */
+const OFFENSIVE_SCORE_TYPE = /^(passing|rushing|receiving)\b/;
 
-function num(value: unknown): number {
-  const parsed = Number.parseFloat(String(value ?? ""));
-  return Number.isFinite(parsed) ? parsed : 0;
+/**
+ * A score the defense or special teams is credited with, but NOT a touchdown:
+ * WRC pays a safety separately and a defensive two-point conversion not at all.
+ * Checked against both type and text because a defensive two-point return would
+ * otherwise match the return vocabulary below and be paid as a 6-point score.
+ */
+const NOT_A_TOUCHDOWN = /\bsafety\b|conversion/;
+
+/**
+ * How the play text names a score the defense or special teams produced. This
+ * is the primary test, NOT the play's type, because ESPN's type is unreliable
+ * in both directions. Across all 178 completed games of 2026:
+ *
+ *  - Three types that never contain the word "touchdown" carry one anyway:
+ *    "Sack Opp Fumble Recovery" (3), "Kickoff" (1) -- both reading
+ *    "... Yd Fumble Return (... Kick)" -- and see the end-zone case below.
+ *  - One interception return for a touchdown (Jaden Dugger, LB, SF, week 9) is
+ *    typed "Fumble Recovery (Own)", which would exclude it as an offensive
+ *    score if the type were trusted over the text.
+ *
+ * Since this count now OVERRIDES the provider's rather than adding to it,
+ * missing one costs that defense the whole 6 points it should have had.
+ */
+const DEFENSE_RETURN_TEXT =
+  /(interception|fumble|kickoff|kick|punt)\s+return|returns? the (kickoff|kick|punt)|return of blocked|blocked (punt|field goal)|missed field goal return/;
+
+/**
+ * A fumble recovered in the end zone and scored, with no return. The text alone
+ * cannot say whose end zone: a defender scooping a loose ball in the opponent's
+ * end zone scores for his D/ST, while an offensive player recovering a teammate's
+ * fumble in his own end zone scores for the offense, and ESPN writes both as a
+ * bare "Fumble Recovery". It does not reliably type the offensive one as
+ * "Fumble Recovery (Own)" either -- week 8's James Mitchell (TE, DAL) recovery
+ * is typed "Fumble Return Touchdown", exactly like week 5's Gracen Halton (DT,
+ * SF) defensive one. So these are settled by possession instead, below.
+ */
+const ENDZONE_RECOVERY_TEXT = /fumble recovery/;
+
+export type EspnDrive = { team?: { abbreviation?: string }; plays?: { id?: string | number }[] };
+
+/**
+ * Whether the drive this play belongs to was the SCORING team's own offense,
+ * which makes the score an offensive one. Returns undefined when the play
+ * cannot be placed in a drive, so the caller does not read "not found" as "not
+ * the scoring team's".
+ */
+function scoredOnOwnOffensiveDrive(play: EspnScoringPlay, drives: EspnDrive[]): boolean | undefined {
+  const playId = String(play.id ?? "");
+  if (playId === "") return undefined;
+  const team = (play.team?.abbreviation ?? "").trim().toUpperCase();
+  for (const drive of drives) {
+    if (!(drive.plays ?? []).some((p) => String(p.id ?? "") === playId)) continue;
+    const offense = (drive.team?.abbreviation ?? "").trim().toUpperCase();
+    if (offense === "") return undefined;
+    return offense === team;
+  }
+  return undefined;
+}
+
+/** A scoring play the defense or special teams produced, worth +6 to the D/ST. */
+export function isDefenseOrSpecialTeamsTouchdown(play: EspnScoringPlay, drives: EspnDrive[] = []): boolean {
+  if (play.scoringType?.name !== undefined && play.scoringType.name.toLowerCase() !== "touchdown") return false;
+  const type = (play.type?.text ?? "").trim().toLowerCase();
+  if (OFFENSIVE_SCORE_TYPE.test(type)) return false;
+  const text = (play.text ?? "").toLowerCase();
+  if (NOT_A_TOUCHDOWN.test(text) || NOT_A_TOUCHDOWN.test(type)) return false;
+  // An explicit return or blocked kick is unambiguous on the text alone.
+  if (DEFENSE_RETURN_TEXT.test(text)) return true;
+  // A bare end-zone recovery is only the D/ST's if the other team had the ball.
+  if (ENDZONE_RECOVERY_TEXT.test(text)) return scoredOnOwnOffensiveDrive(play, drives) === false;
+  return false;
 }
 
 /**
- * Folds ESPN's special-teams return touchdowns into a Tank01 defense line.
- *
- * Writes `defensiveOrSpecialTeamsTds` rather than bumping `defTD`, because that
- * is the field WRC's scorer reads FIRST -- calcFantasyPoints' DST branch uses
- * `defensiveOrSpecialTeamsTds` when present and only falls back to
- * `defTD + returnTD`. Setting it makes the total unambiguous and immune to
- * double-counting from either of those two, which is worth more here than
- * matching the provider's own shape.
- *
- * Two guards:
- *  - A provider line that ALREADY carries a combined defense + special-teams
- *    count is trusted as-is and nothing is added.
- *  - The provider's baseline is stored on first application, so the live hook
- *    re-running this every poll over stat lines it kept from earlier polls is a
- *    no-op rather than an accumulation.
+ * Sets a defense line's D/ST touchdown total from ESPN's count. `espnTotal` of
+ * undefined means ESPN had nothing for this game, so the provider line is left
+ * exactly as it was. Always overwrites rather than adds, so re-running it on
+ * every poll over a line kept from an earlier poll cannot accumulate.
  */
-export function applyReturnTouchdownsToDefense(
+export function applyEspnDefenseTouchdowns(
   existingDefense: Record<string, unknown>,
-  returnTouchdowns: number,
+  espnTotal: number | undefined,
 ): Record<string, unknown> {
-  const alreadyApplied = existingDefense[BASELINE_KEY] !== undefined;
-  if (!alreadyApplied
-    && existingDefense.defensiveOrSpecialTeamsTds !== undefined
-    && existingDefense.defensiveOrSpecialTeamsTds !== null) {
-    return existingDefense;
-  }
-  const baseline = alreadyApplied
-    ? num(existingDefense[BASELINE_KEY])
-    : num(existingDefense.defTD) + num(existingDefense.returnTD);
-  return {
-    ...existingDefense,
-    [BASELINE_KEY]: baseline,
-    defensiveOrSpecialTeamsTds: baseline + returnTouchdowns,
-  };
+  if (espnTotal === undefined) return existingDefense;
+  return { ...existingDefense, defensiveOrSpecialTeamsTds: espnTotal };
 }

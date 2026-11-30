@@ -14,7 +14,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { type NFLMatchupMap } from "@/hooks/useNFLMatchups";
 import { calculateWrcKickerPoints, getKickerEventsForPlayer, mergeKickerEvents, parseEspnKickerEvents, type KickerPlayEvent } from "@/lib/espnKickerEvents";
-import { applyReturnTouchdownsToDefense, parseEspnReturnTouchdowns } from "@shared/espnReturnTouchdowns";
+import { applyEspnDefenseTouchdowns, parseEspnDefenseSpecialTeamsTouchdowns } from "@shared/espnReturnTouchdowns";
 import { calcFantasyPoints, type Tank01Stats } from "@/lib/scoringEngine";
 import { normalizePlayerName } from "@shared/playerNameMatch";
 import { parseEasternKickoffToUTC } from "@shared/nflKickoffTime";
@@ -249,13 +249,13 @@ export function useNFLLiveScores(
 
   /**
    * Both things the live view needs from ESPN, from the one summary fetch per
-   * game that was already happening: exact field-goal distances, and
-   * special-teams return touchdowns, which Tank01's D/ST block never carries
-   * (see shared/espnReturnTouchdowns).
+   * game that was already happening: exact field-goal distances, and the
+   * authoritative count of defensive/special-teams touchdowns, which replaces
+   * Tank01's unreliable one (see shared/espnReturnTouchdowns).
    */
   const fetchEspnGameExtras = useCallback(async (activeGames: Array<{ gameDate: string; home: string; away: string }>) => {
     const events: KickerPlayEvent[] = [];
-    const returnTouchdowns: Record<string, number> = {};
+    const defenseTouchdowns: Record<string, number> = {};
     const seen = new Set<string>();
     const dates = Array.from(new Set(activeGames.map(game => game.gameDate)));
     for (const date of dates) {
@@ -274,9 +274,18 @@ export function useNFLLiveScores(
           const summary = await fetch(`/api/espn/summary?event=${event.id}`);
           if (!summary.ok) continue;
           const summaryJson = await summary.json();
-          parseEspnReturnTouchdowns(summaryJson).forEach((count, espnTeam) => {
-            returnTouchdowns[normalizeAbv(espnTeam)] = count;
-          });
+          const espnCounts = parseEspnDefenseSpecialTeamsTouchdowns(summaryJson);
+          if (espnCounts !== null) {
+            // ESPN answered, so its count is authoritative for BOTH teams in
+            // this game. A team with no D/ST touchdown has no entry in the
+            // parsed map, so seed both with 0 first -- otherwise an absent
+            // entry reads as "ESPN said nothing" and leaves Tank01's number.
+            defenseTouchdowns[game.home] = 0;
+            defenseTouchdowns[game.away] = 0;
+            espnCounts.forEach((count, espnTeam) => {
+              defenseTouchdowns[normalizeAbv(espnTeam)] = count;
+            });
+          }
           for (const play of parseEspnKickerEvents(summaryJson)) {
             // Scoped by game: a play from one game is never the same play as
             // one from another, and the parser's text-count fallback key is
@@ -292,7 +301,7 @@ export function useNFLLiveScores(
         console.warn("Failed to retrieve ESPN kicker play-by-play", error);
       }
     }
-    return { events, returnTouchdowns };
+    return { events, defenseTouchdowns };
   }, []);
 
   const fetchBoxScores = useCallback(async (gameIds: string[]): Promise<boolean> => {
@@ -331,7 +340,7 @@ export function useNFLLiveScores(
     // entry back to the real team code already known from the schedule.
     const gameTeams = new Map(activeGames.map(g => [g.gameId, { home: g.home, away: g.away }]));
 
-    const { events: espnEvents, returnTouchdowns: espnReturnTds } = await fetchEspnGameExtras(activeGames);
+    const { events: espnEvents, defenseTouchdowns: espnDefenseTds } = await fetchEspnGameExtras(activeGames);
     for (const gameId of activeGameIds) {
       try {
         const url = `${TANK01_BASE_URL}/getNFLBoxScore?gameID=${gameId}&fantasyPoints=true&twoPointConversions=2&passYards=.04&passTD=4&passInterceptions=-3&pointsPerReception=1&carries=0&rushYards=.1&rushTD=6&fumbles=-3&receivingYards=.1&receivingTD=6&targets=0&defTD=6&fgMade=0&fgYards=.1&xpMade=1`;
@@ -360,14 +369,16 @@ export function useNFLLiveScores(
           const teamAbv = homeAway === "home" ? teams?.home : homeAway === "away" ? teams?.away : undefined;
           if (!teamAbv) continue;
           const dWithCorrectSacks = attributeOffenseFramedDefenseStats(homeAway, d, teamStats as Record<string, Record<string, string>>);
-          // WRC awards a D/ST +6 for a "Defensive/ST Touchdown", but a kickoff
-          // or punt return, or a blocked kick returned for a score, is credited
-          // to the returner as a player and never reaches Tank01's D/ST block.
-          // applyReturnTouchdownsToDefense is idempotent, so re-running it on a
-          // later poll recomputes rather than accumulates.
-          const dWithReturnTds = applyReturnTouchdownsToDefense(
+          // WRC awards a D/ST +6 for a "Defensive/ST Touchdown". ESPN's
+          // scoring-play count REPLACES Tank01's, which omits special-teams
+          // returns and has been seen to double-count one. `undefined` means
+          // ESPN did not answer for this game, and Tank01's number stands --
+          // hence no `?? 0`, which would zero the defense on a failed fetch.
+          // Replacing rather than adding also makes this idempotent across
+          // polls by construction.
+          const dWithReturnTds = applyEspnDefenseTouchdowns(
             dWithCorrectSacks as Record<string, unknown>,
-            espnReturnTds[teamAbv] ?? 0,
+            espnDefenseTds[teamAbv],
           );
           const pts = calcDSTLive(dWithReturnTds as Record<string, string>);
           scoreUpdates[`dst:${teamAbv}`] = pts;

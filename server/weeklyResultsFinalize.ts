@@ -7,7 +7,7 @@ import { resolveLineupsForWeek } from "./lineupResolution";
 import { normalizePlayerName } from "../shared/playerNameMatch";
 import { calcFantasyPoints, type Tank01Stats } from "../shared/scoringEngine";
 import { parseEspnKickerEvents, getKickerEventsForPlayer, calculateWrcKickerPoints, type KickerPlayEvent } from "../shared/espnKickerEvents";
-import { applyReturnTouchdownsToDefense, parseEspnReturnTouchdowns } from "../shared/espnReturnTouchdowns";
+import { applyEspnDefenseTouchdowns, parseEspnDefenseSpecialTeamsTouchdowns } from "../shared/espnReturnTouchdowns";
 import { type RosterPlayerRow } from "../shared/rosterPlayerResolution";
 import { normalizeTankSeasonStats, type PlayerSeasonStats } from "../shared/playerSeasonStats";
 import { getDraftUniversePlayerByName } from "../shared/draftPlayerUniverse";
@@ -86,10 +86,10 @@ export function weeklyRecordDelta(h2hOutcome: "W" | "L" | "T", beatMedian: boole
 export type EspnGameExtras = {
   kickerEvents: KickerPlayEvent[];
   /** Special-teams return touchdowns, keyed by WRC team code. */
-  returnTouchdowns: Map<string, number>;
+  defenseTouchdowns: Map<string, number>;
 };
 
-const NO_ESPN_EXTRAS: EspnGameExtras = { kickerEvents: [], returnTouchdowns: new Map() };
+const NO_ESPN_EXTRAS: EspnGameExtras = { kickerEvents: [], defenseTouchdowns: new Map() };
 
 /**
  * Both things WRC needs from ESPN for one game, from a single summary fetch:
@@ -117,11 +117,21 @@ async function fetchEspnGameExtras(game: { gameID: string; home?: string; away?:
     const summary = await summaryResponse.json();
     // ESPN's abbreviations are mapped through teamCode so they match the keys
     // dstScores is written under (resolveTeamStatsKey also goes through it).
-    const returnTouchdowns = new Map<string, number>();
-    parseEspnReturnTouchdowns(summary).forEach((count, espnTeam) => {
-      returnTouchdowns.set(teamCode(espnTeam), count);
-    });
-    return { kickerEvents: parseEspnKickerEvents(summary), returnTouchdowns };
+    const espnCounts = parseEspnDefenseSpecialTeamsTouchdowns(summary);
+    const defenseTouchdowns = new Map<string, number>();
+    if (espnCounts !== null) {
+      // ESPN answered, so its count is authoritative for BOTH teams in this
+      // game -- including the (usual) case of a team with none, which has no
+      // entry in the parsed map. Seed both with 0 first so an absent entry
+      // reads as a real zero rather than as "ESPN said nothing", which is what
+      // leaves the provider's unreliable number in place.
+      if (game.home) defenseTouchdowns.set(teamCode(game.home), 0);
+      if (game.away) defenseTouchdowns.set(teamCode(game.away), 0);
+      espnCounts.forEach((count, espnTeam) => {
+        defenseTouchdowns.set(teamCode(espnTeam), count);
+      });
+    }
+    return { kickerEvents: parseEspnKickerEvents(summary), defenseTouchdowns };
   } catch {
     return NO_ESPN_EXTRAS;
   }
@@ -385,7 +395,7 @@ export async function finalizeWeeklyResultsFromTank(week: number, season: number
     ]);
     if (!response.ok) throw new Error("Unable to load an NFL box score.");
     const body = (await response.json()).body ?? {};
-    return { game, body, kickerEvents: espnExtras.kickerEvents, returnTouchdowns: espnExtras.returnTouchdowns };
+    return { game, body, kickerEvents: espnExtras.kickerEvents, defenseTouchdowns: espnExtras.defenseTouchdowns };
   });
 
   const notYetFinal = boxScores.filter(({ body }) => !isGameFinal(body));
@@ -397,7 +407,7 @@ export async function finalizeWeeklyResultsFromTank(week: number, season: number
     throw new Error("NFL games for this week are not all final yet.");
   }
 
-  for (const { game, body, kickerEvents, returnTouchdowns } of boxScores) {
+  for (const { game, body, kickerEvents, defenseTouchdowns } of boxScores) {
     Object.values(body.playerStats ?? {}).forEach((entry: any) => {
       if (entry.longName) {
         const normalizedName = normalizePlayerName(String(entry.longName));
@@ -422,12 +432,14 @@ export async function finalizeWeeklyResultsFromTank(week: number, season: number
       const teamAbv = resolveTeamStatsKey(homeAway, game);
       if (!teamAbv) return;
       const attributedStats = attributeOffenseFramedDefenseStats(homeAway, stats, teamStatsBody);
-      // WRC's rules award a D/ST +6 for a "Defensive/ST Touchdown", but Tank01's
-      // block only counts scores the defense itself made -- a kickoff or punt
-      // return, or a blocked kick returned for a score, goes to the returner as
-      // a player and never reaches this line. Fold ESPN's count in before
-      // scoring. A no-op for the vast majority of team-games.
-      const withReturnTds = applyReturnTouchdownsToDefense(attributedStats, returnTouchdowns.get(teamAbv) ?? 0);
+      // WRC's rules award a D/ST +6 for a "Defensive/ST Touchdown". Tank01's
+      // own count cannot be used: it omits special-teams returns (credited to
+      // the returner as a player, never reaching this line) and has been seen
+      // to double-count a single one. ESPN's scoring-play list REPLACES it when
+      // ESPN answered for this game; `undefined` here means it did not, and the
+      // provider's number stands. Note: no `?? 0` -- that would silently zero a
+      // defense whenever ESPN was unreachable.
+      const withReturnTds = applyEspnDefenseTouchdowns(attributedStats, defenseTouchdowns.get(teamAbv));
       const points = defensePoints(withReturnTds);
       // Points allowed is read off the box score's final score and attached only
       // to the stored stat line -- points are already computed above, from the
