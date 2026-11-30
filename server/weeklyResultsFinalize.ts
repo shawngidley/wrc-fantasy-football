@@ -162,6 +162,43 @@ export interface WeeklyStatRowInput {
  * covered by the first group is never duplicated by the second, even
  * if they also appear in individualStatLines/dstStatLines.
  */
+/**
+ * NFL team codes that have more than one D/ST row among these rows, with the
+ * names found for each -- i.e. the same defense persisted twice for one week
+ * under two spellings. Should always be empty: canonicalDstName gives a D/ST a
+ * single name, so one week yields one row per team. A non-empty result means
+ * either a spelling regression or rows left behind by an older finalization,
+ * and it matters because groupDstRowsByTeam-fed season totals and the weekly
+ * finalizer both assume one row per team per week.
+ */
+export function findDuplicateDstTeams(
+  rows: Array<{ nfl_team?: string | null; player_name?: string | null; position?: string | null }>,
+): Array<{ team: string; names: string[] }> {
+  const namesByTeam = new Map<string, string[]>();
+  for (const row of rows) {
+    if ((row.position ?? "") !== "DST") continue;
+    const team = teamCode(String(row.nfl_team ?? ""));
+    if (!team) continue;
+    if (!namesByTeam.has(team)) namesByTeam.set(team, []);
+    namesByTeam.get(team)!.push(String(row.player_name ?? ""));
+  }
+  return Array.from(namesByTeam.entries())
+    .filter(([, names]) => names.length > 1)
+    .map(([team, names]) => ({ team, names: names.slice().sort() }));
+}
+
+/**
+ * The one name every D/ST stat row for this NFL team is stored under: the draft
+ * universe's, which is also what the draft pool, lineups and player-card links
+ * use. Takes a roster or provider team code (teamCode maps KAN -> KC, JAX ->
+ * JAC) and returns undefined for a code the universe does not know, so callers
+ * fall back rather than persisting a guessed name.
+ */
+export function canonicalDstName(nflTeam: string): string | undefined {
+  const code = teamCode(nflTeam);
+  return CURRENT_DRAFT_PLAYER_UNIVERSE_2026.find(p => p.pos === "DST" && p.nflTeam === code)?.name;
+}
+
 export function buildWeeklyStatRowInputs(
   rosterPlayers: RosterPlayerRow[],
   individualStatLines: Record<string, PlayerSeasonStats>,
@@ -169,10 +206,28 @@ export function buildWeeklyStatRowInputs(
 ): Map<string, WeeklyStatRowInput> {
   const rowInputsByName = new Map<string, WeeklyStatRowInput>();
   for (const player of rosterPlayers.filter(p => p.team_id)) {
-    const statLine = player.position === "DST"
+    const isDst = player.position === "DST";
+    const statLine = isDst
       ? dstStatLines[teamCode(player.nfl_team)]
       : individualStatLines[normalizePlayerName(player.name)];
-    rowInputsByName.set(normalizePlayerName(player.name), { name: player.name, position: player.position, nflTeam: player.nfl_team, statLine });
+    // A D/ST is always persisted under ONE canonical name -- the draft
+    // universe's -- whether it is rostered this week or a free agent.
+    //
+    // Why: the roster spelling and the universe spelling differ for 11 teams
+    // ("Green Bay Packers" on a roster vs "GB Packers" in the pool), and this
+    // loop used to write the roster name while the free-agent loop below writes
+    // the universe name. Since the upsert conflicts on (week, season,
+    // player_name), a defense that changed hands between two finalizations of
+    // the SAME week came back under the other spelling and INSERTED a second
+    // row instead of updating the first. That is how weeks 1-3 of 2026 ended up
+    // with eight duplicate D/ST rows (GB, NE, SF, TB), which then double-counted
+    // into the Free Agents page's season points and games played.
+    //
+    // Keying on the canonical name also makes the two loops agree, so the
+    // "already covered as a rostered DST" check below cannot be defeated by a
+    // spelling difference.
+    const name = isDst ? canonicalDstName(player.nfl_team) ?? player.name : player.name;
+    rowInputsByName.set(normalizePlayerName(name), { name, position: player.position, nflTeam: player.nfl_team, statLine });
   }
   for (const normalizedName of Object.keys(individualStatLines)) {
     if (rowInputsByName.has(normalizedName)) continue; // already covered as a rostered player above
@@ -181,11 +236,11 @@ export function buildWeeklyStatRowInputs(
     rowInputsByName.set(normalizedName, { name: universePlayer.name, position: universePlayer.pos, nflTeam: universePlayer.nflTeam, statLine: individualStatLines[normalizedName] });
   }
   for (const teamAbv of Object.keys(dstStatLines)) {
-    const universePlayer = CURRENT_DRAFT_PLAYER_UNIVERSE_2026.find(p => p.pos === "DST" && p.nflTeam === teamAbv);
-    if (!universePlayer) continue;
-    const normalizedName = normalizePlayerName(universePlayer.name);
+    const name = canonicalDstName(teamAbv);
+    if (!name) continue;
+    const normalizedName = normalizePlayerName(name);
     if (rowInputsByName.has(normalizedName)) continue; // already covered as a rostered DST above
-    rowInputsByName.set(normalizedName, { name: universePlayer.name, position: "DST", nflTeam: universePlayer.nflTeam, statLine: dstStatLines[teamAbv] });
+    rowInputsByName.set(normalizedName, { name, position: "DST", nflTeam: teamCode(teamAbv), statLine: dstStatLines[teamAbv] });
   }
   return rowInputsByName;
 }
@@ -496,6 +551,21 @@ export async function finalizeWeeklyResultsFromTank(week: number, season: number
   if (weeklyStatRows.length > 0) {
     const { error: weeklyStatsError } = await supabaseAdmin.from("player_weekly_stats").upsert(weeklyStatRows, { onConflict: "week,season,player_name" });
     if (weeklyStatsError) console.log(`[weeklyResultsFinalize] Unable to persist player_weekly_stats: ${weeklyStatsError.message}`);
+    // One D/ST per NFL team per week is an invariant of canonicalDstName, but
+    // the upsert conflicts on player_name, so a row written under an older
+    // spelling survives alongside the canonical one instead of being replaced.
+    // Read this week's D/ST rows back and say so loudly if that happened --
+    // silent duplicates inflated the Free Agents page's season points for four
+    // defenses in 2026 for two months before anyone noticed. About 32 rows.
+    const { data: dstRowsAfter, error: dstCheckError } = await supabaseAdmin.from("player_weekly_stats")
+      .select("nfl_team,player_name,position").eq("week", week).eq("season", season).eq("position", "DST");
+    if (dstCheckError) {
+      console.log(`[weeklyResultsFinalize] Unable to check week ${week} for duplicate D/ST rows: ${dstCheckError.message}`);
+    } else {
+      for (const { team, names } of findDuplicateDstTeams(dstRowsAfter ?? [])) {
+        console.log(`[weeklyResultsFinalize] WARNING week ${week}: ${team} has ${names.length} D/ST rows, stored under ${names.map(n => `"${n}"`).join(" and ")} -- season totals for this defense will double-count until the extras are removed`);
+      }
+    }
   }
 
   // Playoff weeks (15 to 17) have no fixed schedule: their games are rows in

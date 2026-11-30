@@ -243,17 +243,36 @@ export function aggregateWeeklyStatRows(rows: Array<Record<string, unknown>>) {
  * and a free agent for others has its season split across two names, and a
  * lookup by either one sees only part of it. Grouping by team puts those weeks
  * back together.
+ *
+ * Exactly ONE row per week survives per team. Reuniting the spellings means
+ * that if the same week was ever persisted twice under two names -- which is
+ * what happened to GB, NE, SF and TB in weeks 1-3 of 2026 -- summing every row
+ * for the team counts that week twice, inflating season points and games
+ * played (GB showed 144 points over 13 games instead of 124 over 10). Scoring
+ * never reads this, so only the Free Agents display was wrong, but the
+ * function must not depend on the table being clean. Where a week does have
+ * two rows the newest by created_at wins: a later finalization is the more
+ * complete one (the older copies of those eight rows had sacks and
+ * points-against left at zero).
  */
 export function groupDstRowsByTeam(rows: Array<Record<string, unknown>>) {
-  const rowsByTeam = new Map<string, Array<Record<string, unknown>>>();
+  const rowsByTeam = new Map<string, Map<string, Record<string, unknown>>>();
   for (const row of rows) {
     const team = normalizeNFLTeamCode(String(row.nfl_team));
     if (!team) continue;
-    if (!rowsByTeam.has(team)) rowsByTeam.set(team, []);
-    rowsByTeam.get(team)!.push(row);
+    if (!rowsByTeam.has(team)) rowsByTeam.set(team, new Map());
+    const byWeek = rowsByTeam.get(team)!;
+    // week is NOT NULL in player_weekly_stats; a row without a usable one is
+    // kept under a key of its own rather than silently dropped as a duplicate.
+    const week = Number(row.week);
+    const key = Number.isFinite(week) ? `w${week}` : `u${byWeek.size}`;
+    const existing = byWeek.get(key);
+    if (!existing || String(row.created_at ?? "") > String(existing.created_at ?? "")) byWeek.set(key, row);
   }
   const result: Record<string, ReturnType<typeof aggregateWeeklyStatRows>> = {};
-  for (const [team, teamRows] of Array.from(rowsByTeam.entries())) result[team] = aggregateWeeklyStatRows(teamRows);
+  for (const [team, byWeek] of Array.from(rowsByTeam.entries())) {
+    result[team] = aggregateWeeklyStatRows(Array.from(byWeek.values()));
+  }
   return result;
 }
 

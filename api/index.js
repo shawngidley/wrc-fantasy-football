@@ -82721,11 +82721,28 @@ function resolveTeamStatsKey(homeAway, game) {
   if (homeAway === "away") return game.away ? teamCode(game.away) : void 0;
   return void 0;
 }
+function findDuplicateDstTeams(rows) {
+  const namesByTeam = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    if ((row.position ?? "") !== "DST") continue;
+    const team = teamCode(String(row.nfl_team ?? ""));
+    if (!team) continue;
+    if (!namesByTeam.has(team)) namesByTeam.set(team, []);
+    namesByTeam.get(team).push(String(row.player_name ?? ""));
+  }
+  return Array.from(namesByTeam.entries()).filter(([, names]) => names.length > 1).map(([team, names]) => ({ team, names: names.slice().sort() }));
+}
+function canonicalDstName(nflTeam) {
+  const code = teamCode(nflTeam);
+  return CURRENT_DRAFT_PLAYER_UNIVERSE_2026.find((p) => p.pos === "DST" && p.nflTeam === code)?.name;
+}
 function buildWeeklyStatRowInputs(rosterPlayers, individualStatLines, dstStatLines) {
   const rowInputsByName = /* @__PURE__ */ new Map();
   for (const player of rosterPlayers.filter((p) => p.team_id)) {
-    const statLine = player.position === "DST" ? dstStatLines[teamCode(player.nfl_team)] : individualStatLines[normalizePlayerName(player.name)];
-    rowInputsByName.set(normalizePlayerName(player.name), { name: player.name, position: player.position, nflTeam: player.nfl_team, statLine });
+    const isDst = player.position === "DST";
+    const statLine = isDst ? dstStatLines[teamCode(player.nfl_team)] : individualStatLines[normalizePlayerName(player.name)];
+    const name = isDst ? canonicalDstName(player.nfl_team) ?? player.name : player.name;
+    rowInputsByName.set(normalizePlayerName(name), { name, position: player.position, nflTeam: player.nfl_team, statLine });
   }
   for (const normalizedName of Object.keys(individualStatLines)) {
     if (rowInputsByName.has(normalizedName)) continue;
@@ -82734,11 +82751,11 @@ function buildWeeklyStatRowInputs(rosterPlayers, individualStatLines, dstStatLin
     rowInputsByName.set(normalizedName, { name: universePlayer.name, position: universePlayer.pos, nflTeam: universePlayer.nflTeam, statLine: individualStatLines[normalizedName] });
   }
   for (const teamAbv of Object.keys(dstStatLines)) {
-    const universePlayer = CURRENT_DRAFT_PLAYER_UNIVERSE_2026.find((p) => p.pos === "DST" && p.nflTeam === teamAbv);
-    if (!universePlayer) continue;
-    const normalizedName = normalizePlayerName(universePlayer.name);
+    const name = canonicalDstName(teamAbv);
+    if (!name) continue;
+    const normalizedName = normalizePlayerName(name);
     if (rowInputsByName.has(normalizedName)) continue;
-    rowInputsByName.set(normalizedName, { name: universePlayer.name, position: "DST", nflTeam: universePlayer.nflTeam, statLine: dstStatLines[teamAbv] });
+    rowInputsByName.set(normalizedName, { name, position: "DST", nflTeam: teamCode(teamAbv), statLine: dstStatLines[teamAbv] });
   }
   return rowInputsByName;
 }
@@ -82930,6 +82947,14 @@ async function finalizeWeeklyResultsFromTank(week2, season) {
   if (weeklyStatRows.length > 0) {
     const { error: weeklyStatsError } = await supabaseAdmin.from("player_weekly_stats").upsert(weeklyStatRows, { onConflict: "week,season,player_name" });
     if (weeklyStatsError) console.log(`[weeklyResultsFinalize] Unable to persist player_weekly_stats: ${weeklyStatsError.message}`);
+    const { data: dstRowsAfter, error: dstCheckError } = await supabaseAdmin.from("player_weekly_stats").select("nfl_team,player_name,position").eq("week", week2).eq("season", season).eq("position", "DST");
+    if (dstCheckError) {
+      console.log(`[weeklyResultsFinalize] Unable to check week ${week2} for duplicate D/ST rows: ${dstCheckError.message}`);
+    } else {
+      for (const { team, names } of findDuplicateDstTeams(dstRowsAfter ?? [])) {
+        console.log(`[weeklyResultsFinalize] WARNING week ${week2}: ${team} has ${names.length} D/ST rows, stored under ${names.map((n3) => `"${n3}"`).join(" and ")} -- season totals for this defense will double-count until the extras are removed`);
+      }
+    }
   }
   const isPlayoffWeek = week2 > REGULAR_SEASON_WEEKS;
   let weekMatchups;
@@ -91511,11 +91536,17 @@ function groupDstRowsByTeam(rows) {
   for (const row of rows) {
     const team = normalizeNFLTeamCode(String(row.nfl_team));
     if (!team) continue;
-    if (!rowsByTeam.has(team)) rowsByTeam.set(team, []);
-    rowsByTeam.get(team).push(row);
+    if (!rowsByTeam.has(team)) rowsByTeam.set(team, /* @__PURE__ */ new Map());
+    const byWeek = rowsByTeam.get(team);
+    const week2 = Number(row.week);
+    const key = Number.isFinite(week2) ? `w${week2}` : `u${byWeek.size}`;
+    const existing = byWeek.get(key);
+    if (!existing || String(row.created_at ?? "") > String(existing.created_at ?? "")) byWeek.set(key, row);
   }
   const result = {};
-  for (const [team, teamRows] of Array.from(rowsByTeam.entries())) result[team] = aggregateWeeklyStatRows(teamRows);
+  for (const [team, byWeek] of Array.from(rowsByTeam.entries())) {
+    result[team] = aggregateWeeklyStatRows(Array.from(byWeek.values()));
+  }
   return result;
 }
 var appRouter = router({

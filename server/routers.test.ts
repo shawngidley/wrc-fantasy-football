@@ -78,9 +78,13 @@ describe("groupDstRowsByTeam", () => {
   // the draft-pool name some weeks and the roster name others, so keying by
   // name returns only the weeks that happened to carry the name you asked for.
   it("sums a team's weeks even when they are stored under different names", () => {
+    // Two DIFFERENT weeks, one under each spelling -- that is the case this
+    // function exists for. The weeks are explicit because rows are now deduped
+    // per week, so "same team, same week, two names" means something else
+    // entirely (see the duplicate test below).
     const rows = [
-      { nfl_team: "KC", player_name: "KC Chiefs", gp: 1, sacks: 3, def_int: 1, wrc_pts: 9.0 },
-      { nfl_team: "KC", player_name: "Kansas City Chiefs", gp: 1, sacks: 2, def_int: 0, wrc_pts: 4.0 },
+      { nfl_team: "KC", week: 1, player_name: "KC Chiefs", gp: 1, sacks: 3, def_int: 1, wrc_pts: 9.0 },
+      { nfl_team: "KC", week: 2, player_name: "Kansas City Chiefs", gp: 1, sacks: 2, def_int: 0, wrc_pts: 4.0 },
     ];
     const result = groupDstRowsByTeam(rows);
     expect(Object.keys(result)).toEqual(["KC"]);
@@ -104,8 +108,8 @@ describe("groupDstRowsByTeam", () => {
   // looks up by the app's own normalized code.
   it("normalizes the team code so Tank01's and the app's spellings merge", () => {
     const rows = [
-      { nfl_team: "JAX", gp: 1, sacks: 2 },
-      { nfl_team: "JAC", gp: 1, sacks: 3 },
+      { nfl_team: "JAX", week: 1, gp: 1, sacks: 2 },
+      { nfl_team: "JAC", week: 2, gp: 1, sacks: 3 },
     ];
     const result = groupDstRowsByTeam(rows);
     expect(Object.keys(result)).toEqual(["JAC"]);
@@ -119,5 +123,47 @@ describe("groupDstRowsByTeam", () => {
 
   it("returns an empty map for no rows", () => {
     expect(groupDstRowsByTeam([])).toEqual({});
+  });
+
+  // The real defect this guards. Weeks 1-3 of 2026 each held two rows for the
+  // same defense under two spellings, because the finalizer's upsert conflicts
+  // on player_name and the name changed when the defense changed hands. Summing
+  // every row counted those weeks twice: GB's season read 144 points over 13
+  // games on the Free Agents page instead of 124 over 10.
+  it("counts a week stored twice under two names only once", () => {
+    const rows = [
+      { nfl_team: "GB", week: 1, player_name: "GB Packers", created_at: "2026-09-15T20:33:06Z", gp: 1, sacks: 0, def_int: 1, pts_against: 0, wrc_pts: 9.0 },
+      { nfl_team: "GB", week: 1, player_name: "Green Bay Packers", created_at: "2026-10-01T15:53:21Z", gp: 1, sacks: 3, def_int: 1, pts_against: 39, wrc_pts: 9.0 },
+      { nfl_team: "GB", week: 4, player_name: "Green Bay Packers", created_at: "2026-10-01T15:53:21Z", gp: 1, sacks: 2, def_int: 0, pts_against: 20, wrc_pts: 6.0 },
+    ];
+    const result = groupDstRowsByTeam(rows);
+    expect(result.GB.gp).toBe(2);
+    expect(result.GB.wrcPts).toBe(15.0);
+    expect(result.GB.defInt).toBe(1);
+  });
+
+  // Which of the two to keep is not arbitrary: the older copies of those eight
+  // real rows had sacks and points-against left at zero, so the later
+  // finalization is the complete one.
+  it("keeps the newest row when a week has two, whichever order they arrive in", () => {
+    const older = { nfl_team: "NE", week: 2, player_name: "New England Patriots", created_at: "2026-09-22T03:15:30Z", gp: 1, sacks: 0, pts_against: 0, wrc_pts: 20.0 };
+    const newer = { nfl_team: "NE", week: 2, player_name: "NE Patriots", created_at: "2026-10-01T15:53:26Z", gp: 1, sacks: 4, pts_against: 3, wrc_pts: 20.0 };
+    for (const rows of [[older, newer], [newer, older]]) {
+      const result = groupDstRowsByTeam(rows);
+      expect(result.NE.gp).toBe(1);
+      expect(result.NE.wrcPts).toBe(20.0);
+      expect(result.NE.sacks).toBe(4);
+      expect(result.NE.ptsAgainst).toBe(3);
+    }
+  });
+
+  it("does not treat two weeks as duplicates just because one row lacks created_at", () => {
+    const rows = [
+      { nfl_team: "TB", week: 1, player_name: "TB Buccaneers", gp: 1, sacks: 2, wrc_pts: 5.0 },
+      { nfl_team: "TB", week: 2, player_name: "Tampa Bay Buccaneers", created_at: "2026-10-01T15:53:26Z", gp: 1, sacks: 1, wrc_pts: 4.0 },
+    ];
+    const result = groupDstRowsByTeam(rows);
+    expect(result.TB.gp).toBe(2);
+    expect(result.TB.wrcPts).toBe(9.0);
   });
 });

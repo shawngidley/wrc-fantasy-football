@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { moneyOwedIdForOwner, resolveTeamStatsKey, sacksFrom, defensePoints, attributeOffenseFramedDefenseStats, playerPoints, isGameFinal, pointsAllowedFor, weeklyRecordDelta, buildWeeklyStatRowInputs, buildWeeklyStatRow, type WeeklyStatRowInput } from "./weeklyResultsFinalize";
+import { moneyOwedIdForOwner, resolveTeamStatsKey, sacksFrom, defensePoints, attributeOffenseFramedDefenseStats, playerPoints, isGameFinal, pointsAllowedFor, weeklyRecordDelta, buildWeeklyStatRowInputs, buildWeeklyStatRow, canonicalDstName, findDuplicateDstTeams, type WeeklyStatRowInput } from "./weeklyResultsFinalize";
 import type { RosterPlayerRow } from "../shared/rosterPlayerResolution";
 import type { PlayerSeasonStats } from "../shared/playerSeasonStats";
 
@@ -322,6 +322,127 @@ describe("buildWeeklyStatRowInputs", () => {
     const result = buildWeeklyStatRowInputs([], { "someunknownplayer": stat(5) }, {});
     expect(result.has("someunknownplayer")).toBe(false);
     expect(result.size).toBe(0);
+  });
+
+  // A rostered D/ST used to be persisted under the ROSTER spelling, while the
+  // same defense as a free agent was persisted under the draft universe's. Both
+  // are now the universe's, so the name does not move when the defense changes
+  // hands.
+  it("stores a rostered DST under the canonical universe name, not the roster spelling", () => {
+    const roster: RosterPlayerRow[] = [{ name: "Green Bay Packers", position: "DST", nfl_team: "GB", team_id: "team-jonas" }];
+    const result = buildWeeklyStatRowInputs(roster, {}, { GB: stat(9) });
+    expect(result.size).toBe(1);
+    expect(result.get("gbpackers")?.name).toBe("GB Packers");
+    expect(result.get("gbpackers")?.statLine).toEqual(stat(9));
+  });
+
+  it("resolves the canonical name through a roster team code the universe spells differently", () => {
+    // The players table stores Kansas City as KAN; the universe uses KC.
+    const roster: RosterPlayerRow[] = [{ name: "Kansas City Chiefs", position: "DST", nfl_team: "KAN", team_id: "team-1" }];
+    const result = buildWeeklyStatRowInputs(roster, {}, { KC: stat(12) });
+    expect(result.get("kcchiefs")?.name).toBe("KC Chiefs");
+    expect(result.get("kcchiefs")?.statLine).toEqual(stat(12));
+  });
+
+  it("falls back to the roster name for a DST whose team the universe does not know", () => {
+    const roster: RosterPlayerRow[] = [{ name: "Oakland Invaders", position: "DST", nfl_team: "OAK", team_id: "team-1" }];
+    const result = buildWeeklyStatRowInputs(roster, {}, {});
+    expect(result.get("oaklandinvaders")?.name).toBe("Oakland Invaders");
+  });
+});
+
+/**
+ * The duplicate-row defect end to end. The finalizer upserts on
+ * (week, season, player_name), so finalizing one week twice is only safe if
+ * both runs produce the SAME name for a given defense. Before canonicalDstName
+ * they did not: run one wrote the roster spelling and run two -- after the
+ * defense was dropped -- wrote the universe spelling, leaving two rows for one
+ * week. That happened for real to GB, NE, SF and TB in weeks 1-3 of 2026.
+ */
+describe("finalizing the same week twice after a DST changes hands", () => {
+  const stat = (wrcPts: number): PlayerSeasonStats => ({
+    gp: 1, passCmp: 0, passAtt: 0, passYds: 0, passTD: 0, passInt: 0, passRating: 0,
+    rushAtt: 0, rushYds: 0, rushTD: 0, receptions: 0, targets: 0, recYds: 0, recTD: 0,
+    fgMade: 0, fgAtt: 0, fgYds: 0, fgMade1To39: 0, fgMade40To49: 0, fgMade50To59: 0, fgMade60Plus: 0,
+    xpMade: 0, xpAtt: 0, sacks: 3, defInt: 1, fumblesRecovered: 0, takeaways: 1, defTD: 0, dstTD: 0,
+    returnTD: 0, safeties: 0, blockKicks: 0, ptsAgainst: 17, fumblesLost: 0, wrcPts, ptsPerGame: wrcPts,
+  });
+
+  /** One finalization: build the week's rows exactly as finalizeWeeklyResultsFromTank does. */
+  const finalize = (roster: RosterPlayerRow[]) =>
+    Array.from(buildWeeklyStatRowInputs(roster, {}, { GB: stat(9) }).values())
+      .map(({ name, position, nflTeam, statLine }) => buildWeeklyStatRow(2, 2026, name, position, nflTeam, statLine));
+
+  it("leaves exactly one row for that defense, under one name", () => {
+    // Run one: Jonas has the Packers, whose players-table row reads
+    // "Green Bay Packers". Run two: dropped, so only the stat line remains.
+    const firstRun = finalize([{ name: "Green Bay Packers", position: "DST", nfl_team: "GB", team_id: "team-jonas" }]);
+    const secondRun = finalize([]);
+
+    // Apply both runs through the real upsert key, (week, season, player_name).
+    const table = new Map<string, Record<string, unknown>>();
+    for (const row of [...firstRun, ...secondRun]) {
+      table.set(`${row.week}|${row.season}|${row.player_name}`, row);
+    }
+
+    const gbRows = Array.from(table.values()).filter(row => row.position === "DST" && row.nfl_team === "GB");
+    expect(gbRows).toHaveLength(1);
+    expect(gbRows[0].player_name).toBe("GB Packers");
+    expect(gbRows[0].wrc_pts).toBe(9);
+    // And the invariant the finalizer now warns on holds.
+    expect(findDuplicateDstTeams(Array.from(table.values()) as Array<{ nfl_team?: string; player_name?: string; position?: string }>)).toEqual([]);
+  });
+
+  it("writes the same name whichever way round the two runs happen", () => {
+    const asFreeAgent = finalize([]);
+    const asRostered = finalize([{ name: "Green Bay Packers", position: "DST", nfl_team: "GB", team_id: "team-jonas" }]);
+    expect(asFreeAgent.map(row => row.player_name)).toEqual(asRostered.map(row => row.player_name));
+  });
+});
+
+describe("canonicalDstName", () => {
+  it("gives one name per team, whichever code spelling it is asked with", () => {
+    expect(canonicalDstName("GB")).toBe("GB Packers");
+    expect(canonicalDstName("KAN")).toBe("KC Chiefs");
+    expect(canonicalDstName("KC")).toBe("KC Chiefs");
+    expect(canonicalDstName("JAX")).toBe("Jacksonville Jaguars");
+    expect(canonicalDstName("JAC")).toBe("Jacksonville Jaguars");
+  });
+
+  it("returns undefined for a team the universe does not know", () => {
+    expect(canonicalDstName("OAK")).toBeUndefined();
+    expect(canonicalDstName("")).toBeUndefined();
+  });
+});
+
+describe("findDuplicateDstTeams", () => {
+  it("reports a team with two DST rows, naming both spellings", () => {
+    expect(findDuplicateDstTeams([
+      { nfl_team: "GB", player_name: "Green Bay Packers", position: "DST" },
+      { nfl_team: "GB", player_name: "GB Packers", position: "DST" },
+      { nfl_team: "NE", player_name: "NE Patriots", position: "DST" },
+    ])).toEqual([{ team: "GB", names: ["GB Packers", "Green Bay Packers"] }]);
+  });
+
+  it("matches two rows that spell the same team code differently", () => {
+    expect(findDuplicateDstTeams([
+      { nfl_team: "KAN", player_name: "Kansas City Chiefs", position: "DST" },
+      { nfl_team: "KC", player_name: "KC Chiefs", position: "DST" },
+    ])).toEqual([{ team: "KC", names: ["KC Chiefs", "Kansas City Chiefs"] }]);
+  });
+
+  it("ignores non-DST rows, so two players on one NFL team are not a duplicate", () => {
+    expect(findDuplicateDstTeams([
+      { nfl_team: "BUF", player_name: "Josh Allen", position: "QB" },
+      { nfl_team: "BUF", player_name: "James Cook", position: "RB" },
+    ])).toEqual([]);
+  });
+
+  it("reports nothing for a clean week", () => {
+    expect(findDuplicateDstTeams([
+      { nfl_team: "GB", player_name: "GB Packers", position: "DST" },
+      { nfl_team: "NE", player_name: "NE Patriots", position: "DST" },
+    ])).toEqual([]);
   });
 });
 
