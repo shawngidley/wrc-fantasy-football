@@ -3,6 +3,8 @@ import { REGULAR_SEASON_WEEKS } from "../client/src/lib/playoffPicture";
 import { ensurePlayoffRounds } from "./playoffSetup";
 import { supabaseAdmin } from "./supabaseAdmin";
 import { creditPrizeEarnings } from "./prizeEarnings";
+import { ensureAutoRivalryGames } from "./autoRivalryGames";
+import { rivalryPayoutForMatchup } from "../shared/autoRivalry";
 import { resolveLineupsForWeek } from "./lineupResolution";
 import { normalizePlayerName } from "../shared/playerNameMatch";
 import { calcFantasyPoints, type Tank01Stats } from "../shared/scoringEngine";
@@ -584,6 +586,11 @@ export async function finalizeWeeklyResultsFromTank(week: number, season: number
     if (!schedule) throw new Error(`No WRC schedule exists for week ${week}.`);
     weekMatchups = schedule.matchups;
   }
+  // Owners who never picked a rivalry game play it in week 14. The rows are
+  // normally added when the week starts; this guarantees them before the payout
+  // check below in case nothing loaded the app since. Must run before the loop
+  // below sets is_final, which is what stops it adding rows on a re-run.
+  await ensureAutoRivalryGames(season, week);
   const idByOwner = new Map(teams.map(team => [team.owner, team.id]));
   const leagueMedian = isPlayoffWeek ? null : median(Array.from(teamScores.values()));
   for (const [homeOwner, awayOwner] of weekMatchups) {
@@ -609,15 +616,15 @@ export async function finalizeWeeklyResultsFromTank(week: number, season: number
 
     // Rivalry Game: either owner could have independently declared this
     // specific matchup as their one rivalry game for the season -- if
-    // either did, the winner is paid $30 from the prize pool once,
-    // regardless of whether one or both sides declared it. The credit
+    // either did, the winner is paid $30 from the prize pool, and $60 if
+    // BOTH owners have it as their rivalry game. The credit
     // goes to the Rivalry Game column of the 2026 Earnings table. It
     // must never touch money_owed: that table is league fees only
     // (week 1, 2026 originally did a +/-30 fee swing there and had to be
     // reversed by hand).
     const { data: rivalryRows, error: rivalryError } = await supabaseAdmin
       .from("rivalry_games")
-      .select("id")
+      .select("id, team_id")
       .eq("week", week)
       .eq("season", season)
       .eq("resolved", false)
@@ -628,7 +635,8 @@ export async function finalizeWeeklyResultsFromTank(week: number, season: number
       const awayScore = teamScores.get(awayTeamId) ?? 0;
       if (homeScore !== awayScore) { // no payout on an exact tie
         const winnerOwner = homeScore > awayScore ? homeOwner : awayOwner;
-        await creditPrizeEarnings(winnerOwner, "gow", season);
+        // $30 per owner who has this as a rivalry game: double when both do.
+        await creditPrizeEarnings(winnerOwner, "gow", season, rivalryPayoutForMatchup(rivalryRows.map(row => row.team_id as string)));
       }
       // Mark resolved regardless of whether a payout was actually applied
       // (e.g. an exact tie) -- either way this matchup's rivalry

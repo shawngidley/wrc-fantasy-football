@@ -634,7 +634,7 @@ function RivalryGameControl({ matchup }: { matchup: Matchup }) {
   const handleConfirm = async () => {
     try {
       const result = await declareMutation.mutateAsync();
-      toast.success(`Rivalry game set vs ${result.opponentName}! Winner takes $30.`);
+      toast.success(`Rivalry game set vs ${result.opponentName}! Winner takes ${result.doubled ? "$60, since it is both of your rivalry games" : "$30"}.`);
       await statusQuery.refetch();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to declare rivalry game.");
@@ -653,7 +653,7 @@ function RivalryGameControl({ matchup }: { matchup: Matchup }) {
       <div style={{ ...boxStyle, background: "oklch(0.95 0.06 25)", border: "1px solid oklch(0.7 0.15 25)" }}>
         <Swords size={16} color="oklch(0.45 0.18 25)" />
         <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "oklch(0.35 0.16 25)", fontFamily: "Barlow Condensed, sans-serif" }}>
-          Rivalry Game vs {declared.opponentName} — winner takes $30
+          Rivalry Game vs {declared.opponentName} — winner takes {declared.doubled ? "$60 (double, both of you)" : "$30"}
         </span>
       </div>
     );

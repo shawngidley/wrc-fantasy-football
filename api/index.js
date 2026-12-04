@@ -22650,10 +22650,10 @@ var require_util = __commonJS({
       return void 0;
     }
     exports2.find = find2;
-    function forEach(record2, run2) {
+    function forEach(record2, run3) {
       Object.entries(record2).forEach(function(_a) {
         var _b = __read3(_a, 2), key = _b[0], value = _b[1];
-        return run2(value, key);
+        return run3(value, key);
       });
     }
     exports2.forEach = forEach;
@@ -43700,7 +43700,7 @@ var require_GoTrueClient = __commonJS({
         }
       }
       async _verify(params) {
-        const run2 = async () => {
+        const run3 = async () => {
           try {
             return await this._useSession(async (result) => {
               var _a;
@@ -43731,12 +43731,12 @@ var require_GoTrueClient = __commonJS({
           }
         };
         if (this.lock != null) {
-          return this._acquireLock(this.lockAcquireTimeout, run2);
+          return this._acquireLock(this.lockAcquireTimeout, run3);
         }
-        return run2();
+        return run3();
       }
       async _challenge(params) {
-        const run2 = async () => {
+        const run3 = async () => {
           try {
             return await this._useSession(async (result) => {
               var _a;
@@ -43777,9 +43777,9 @@ var require_GoTrueClient = __commonJS({
           }
         };
         if (this.lock != null) {
-          return this._acquireLock(this.lockAcquireTimeout, run2);
+          return this._acquireLock(this.lockAcquireTimeout, run3);
         }
-        return run2();
+        return run3();
       }
       /**
        * {@link GoTrueMFAApi#challengeAndVerify}
@@ -81189,6 +81189,117 @@ function getFaabBiddingWeek(now = /* @__PURE__ */ new Date()) {
   return biddingForNextWeek ? base + 1 : base;
 }
 
+// shared/autoRivalry.ts
+var AUTO_RIVALRY_WEEK = 14;
+function planAutoRivalryGames(matchups, teamIdByOwner, teamIdsWithRivalry) {
+  const rows = [];
+  for (const [homeOwner, awayOwner] of matchups) {
+    const homeId = teamIdByOwner.get(homeOwner);
+    const awayId = teamIdByOwner.get(awayOwner);
+    if (!homeId || !awayId) continue;
+    if (!teamIdsWithRivalry.has(homeId)) rows.push({ team_id: homeId, opponent_team_id: awayId });
+    if (!teamIdsWithRivalry.has(awayId)) rows.push({ team_id: awayId, opponent_team_id: homeId });
+  }
+  return rows;
+}
+var RIVALRY_GAME_PRIZE = 30;
+function rivalryPayoutForMatchup(rowTeamIds) {
+  return new Set(rowTeamIds).size * RIVALRY_GAME_PRIZE;
+}
+
+// server/autoRivalryGames.ts
+init_supabaseAdmin();
+
+// server/twilioSms.ts
+async function sendSms(toPhoneNumber, body) {
+  const accountSid = process.env.TWILIO_ACCOUNT_SID;
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
+  const fromNumber = process.env.TWILIO_FROM_NUMBER;
+  if (!accountSid || !authToken || !fromNumber) {
+    console.warn("[twilioSms] Skipped -- TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN/TWILIO_FROM_NUMBER not fully configured");
+    return { sent: false, reason: "not-configured" };
+  }
+  const to = normalizeToE164(toPhoneNumber);
+  if (!to) {
+    return { sent: false, reason: "invalid-phone-number" };
+  }
+  try {
+    const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}`
+      },
+      body: new URLSearchParams({ To: to, From: fromNumber, Body: body }).toString()
+    });
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => "");
+      console.error(`[twilioSms] Twilio request failed with status ${response.status}: ${errorBody}`);
+      return { sent: false, reason: `twilio-error-${response.status}` };
+    }
+    return { sent: true };
+  } catch (error46) {
+    console.error("[twilioSms] Request failed:", error46);
+    return { sent: false, reason: "request-failed" };
+  }
+}
+function normalizeToE164(raw) {
+  const digits = raw.replace(/[^\d]/g, "");
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+  return null;
+}
+
+// server/autoRivalryGames.ts
+var inFlight = null;
+function ensureAutoRivalryGames(season, currentWeek) {
+  if (currentWeek < AUTO_RIVALRY_WEEK) return Promise.resolve(0);
+  if (!inFlight) {
+    inFlight = run2(season).finally(() => {
+      inFlight = null;
+    });
+  }
+  return inFlight;
+}
+async function run2(season) {
+  const schedule = SCHEDULE_2026.find((entry) => entry.week === AUTO_RIVALRY_WEEK && entry.type === "regular");
+  if (!schedule) return 0;
+  const { data: finalRows, error: finalError } = await supabaseAdmin.from("weekly_results").select("id").eq("season", season).eq("week", AUTO_RIVALRY_WEEK).eq("is_final", true).limit(1);
+  if (finalError) throw new Error("Unable to check whether week 14 is final.");
+  if (finalRows && finalRows.length > 0) return 0;
+  const [{ data: teams, error: teamsError }, { data: existing, error: existingError }] = await Promise.all([
+    supabaseAdmin.from("teams").select("id, owner, name, phone_number, sms_trade_notifications"),
+    supabaseAdmin.from("rivalry_games").select("team_id").eq("season", season)
+  ]);
+  if (teamsError || !teams) throw new Error("Unable to load teams for automatic rivalry games.");
+  if (existingError) throw new Error("Unable to load rivalry games.");
+  const planned = planAutoRivalryGames(
+    schedule.matchups,
+    new Map(teams.map((team) => [team.owner, team.id])),
+    new Set((existing ?? []).map((row) => row.team_id))
+  );
+  if (planned.length === 0) return 0;
+  const { data: inserted, error: insertError } = await supabaseAdmin.from("rivalry_games").upsert(
+    planned.map((row) => ({ ...row, week: AUTO_RIVALRY_WEEK, season })),
+    { onConflict: "team_id,season", ignoreDuplicates: true }
+  ).select("team_id, opponent_team_id");
+  if (insertError) throw new Error(`Unable to add the automatic rivalry games: ${insertError.message}`);
+  const rows = inserted ?? [];
+  if (rows.length === 0) return 0;
+  console.log(`[autoRivalryGames] week ${AUTO_RIVALRY_WEEK}: added ${rows.length} automatic rivalry game row(s).`);
+  const teamById = new Map(teams.map((team) => [team.id, team]));
+  for (const row of rows) {
+    const team = teamById.get(row.team_id);
+    const opponent = teamById.get(row.opponent_team_id);
+    if (!team || !opponent || !opponent.sms_trade_notifications || !opponent.phone_number) continue;
+    await sendSms(
+      opponent.phone_number,
+      `\u{1F3C8} WRC Fantasy: ${team.name} never picked a Rivalry Game, so this week's game against you has been set as theirs!`
+    ).catch((error46) => console.error("[autoRivalryGames] SMS notification failed:", error46));
+  }
+  return rows.length;
+}
+
 // shared/ownerCut.ts
 function isOwnerCutWindowOpen(now = /* @__PURE__ */ new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -81387,46 +81498,6 @@ function findSharedDropConflict(newBid, existingPending) {
     (bid) => bid.groupId !== newBid.groupId || (bid.groupMaxWins ?? 1) !== 1
   );
   return conflict ?? null;
-}
-
-// server/twilioSms.ts
-async function sendSms(toPhoneNumber, body) {
-  const accountSid = process.env.TWILIO_ACCOUNT_SID;
-  const authToken = process.env.TWILIO_AUTH_TOKEN;
-  const fromNumber = process.env.TWILIO_FROM_NUMBER;
-  if (!accountSid || !authToken || !fromNumber) {
-    console.warn("[twilioSms] Skipped -- TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN/TWILIO_FROM_NUMBER not fully configured");
-    return { sent: false, reason: "not-configured" };
-  }
-  const to = normalizeToE164(toPhoneNumber);
-  if (!to) {
-    return { sent: false, reason: "invalid-phone-number" };
-  }
-  try {
-    const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}`
-      },
-      body: new URLSearchParams({ To: to, From: fromNumber, Body: body }).toString()
-    });
-    if (!response.ok) {
-      const errorBody = await response.text().catch(() => "");
-      console.error(`[twilioSms] Twilio request failed with status ${response.status}: ${errorBody}`);
-      return { sent: false, reason: `twilio-error-${response.status}` };
-    }
-    return { sent: true };
-  } catch (error46) {
-    console.error("[twilioSms] Request failed:", error46);
-    return { sent: false, reason: "request-failed" };
-  }
-}
-function normalizeToE164(raw) {
-  const digits = raw.replace(/[^\d]/g, "");
-  if (digits.length === 10) return `+1${digits}`;
-  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
-  return null;
 }
 
 // shared/tradeDeadline.ts
@@ -82993,6 +83064,7 @@ async function finalizeWeeklyResultsFromTank(week2, season) {
     if (!schedule) throw new Error(`No WRC schedule exists for week ${week2}.`);
     weekMatchups = schedule.matchups;
   }
+  await ensureAutoRivalryGames(season, week2);
   const idByOwner = new Map(teams.map((team) => [team.owner, team.id]));
   const leagueMedian = isPlayoffWeek ? null : median2(Array.from(teamScores.values()));
   for (const [homeOwner, awayOwner] of weekMatchups) {
@@ -83009,14 +83081,14 @@ async function finalizeWeeklyResultsFromTank(week2, season) {
     }).eq("week", week2).eq("season", season).eq("home_owner", homeOwner).eq("away_owner", awayOwner).select("id");
     console.log(`[weeklyResultsFinalize] week=${week2} ${homeOwner} vs ${awayOwner}: computed home=${homeScore} away=${awayScore}, rows updated=${(updatedRows ?? []).length}`);
     if (error46) throw new Error("Unable to save final weekly results.");
-    const { data: rivalryRows, error: rivalryError } = await supabaseAdmin.from("rivalry_games").select("id").eq("week", week2).eq("season", season).eq("resolved", false).or(`and(team_id.eq.${homeTeamId},opponent_team_id.eq.${awayTeamId}),and(team_id.eq.${awayTeamId},opponent_team_id.eq.${homeTeamId})`);
+    const { data: rivalryRows, error: rivalryError } = await supabaseAdmin.from("rivalry_games").select("id, team_id").eq("week", week2).eq("season", season).eq("resolved", false).or(`and(team_id.eq.${homeTeamId},opponent_team_id.eq.${awayTeamId}),and(team_id.eq.${awayTeamId},opponent_team_id.eq.${homeTeamId})`);
     if (rivalryError) throw new Error("Unable to check rivalry game status for this matchup.");
     if (rivalryRows && rivalryRows.length > 0) {
       const homeScore2 = teamScores.get(homeTeamId) ?? 0;
       const awayScore2 = teamScores.get(awayTeamId) ?? 0;
       if (homeScore2 !== awayScore2) {
         const winnerOwner = homeScore2 > awayScore2 ? homeOwner : awayOwner;
-        await creditPrizeEarnings(winnerOwner, "gow", season);
+        await creditPrizeEarnings(winnerOwner, "gow", season, rivalryPayoutForMatchup(rivalryRows.map((row) => row.team_id)));
       }
       const { error: resolveError } = await supabaseAdmin.from("rivalry_games").update({ resolved: true }).in("id", rivalryRows.map((row) => row.id));
       if (resolveError) throw new Error("Rivalry game payout applied, but could not be marked resolved.");
@@ -92337,6 +92409,7 @@ var appRouter = router({
     }),
     allRivalryGames: publicProcedure.query(async () => {
       const season = 2026;
+      await ensureAutoRivalryGames(season, getLineupDefaultWeek()).catch((error47) => console.error("[allRivalryGames] automatic rivalry games failed:", error47));
       const { data: rows, error: error46 } = await supabaseAdmin.from("rivalry_games").select("team_id, opponent_team_id, week, resolved, declared_at").eq("season", season).order("week");
       if (error46) throw new Error("Unable to load rivalry games");
       if (!rows || rows.length === 0) return [];
@@ -92376,6 +92449,7 @@ var appRouter = router({
       const teamId = ctx.teamSession.teamId;
       const season = 2026;
       const currentWeek = getLineupDefaultWeek();
+      await ensureAutoRivalryGames(season, currentWeek).catch((error47) => console.error("[myRivalryGame] automatic rivalry games failed:", error47));
       const { data: existing, error: error46 } = await supabaseAdmin.from("rivalry_games").select("id, opponent_team_id, week, declared_at").eq("team_id", teamId).eq("season", season).maybeSingle();
       if (error46) throw new Error("Unable to load rivalry game status");
       let opponentName = null;
@@ -92405,8 +92479,13 @@ var appRouter = router({
         const { data: opponentTeam } = await supabaseAdmin.from("teams").select("name").eq("id", existing.opponent_team_id).single();
         declaredOpponentName = opponentTeam?.name ?? null;
       }
+      let doubled = false;
+      if (existing) {
+        const { data: opponentRow } = await supabaseAdmin.from("rivalry_games").select("id").eq("season", season).eq("week", existing.week).eq("team_id", existing.opponent_team_id).eq("opponent_team_id", teamId).limit(1);
+        doubled = Boolean(opponentRow && opponentRow.length > 0);
+      }
       return {
-        declared: existing ? { week: existing.week, opponentName: declaredOpponentName, declaredAt: existing.declared_at } : null,
+        declared: existing ? { week: existing.week, opponentName: declaredOpponentName, declaredAt: existing.declared_at, doubled } : null,
         currentWeek,
         currentWeekEligible,
         currentWeekOpponentName: opponentName,
@@ -92419,7 +92498,7 @@ var appRouter = router({
       const currentWeek = getLineupDefaultWeek();
       const { data: existing, error: existingError } = await supabaseAdmin.from("rivalry_games").select("id").eq("team_id", teamId).eq("season", season).maybeSingle();
       if (existingError) throw new Error("Unable to check rivalry game status");
-      if (existing) throw new Error("You've already used your rivalry game for this season.");
+      if (existing) throw new Error("You already have a rivalry game this season. Rivalry games you don't pick are assigned to week 14 automatically.");
       const scheduleWeek = SCHEDULE_2026.find((w) => w.week === currentWeek && w.type === "regular");
       if (!scheduleWeek) throw new Error("The rivalry game can only be declared during a regular-season week.");
       let weekKickedOff;
@@ -92449,7 +92528,8 @@ var appRouter = router({
           `\u{1F3C8} WRC Fantasy: ${team.name} has declared this week's game against you a Rivalry Game!`
         ).catch((error46) => console.error("[declareRivalryGame] SMS notification failed:", error46));
       }
-      return { declared: true, week: currentWeek, opponentName: opponentTeam.name };
+      const { data: opponentRow } = await supabaseAdmin.from("rivalry_games").select("id").eq("season", season).eq("week", currentWeek).eq("team_id", opponentTeam.id).eq("opponent_team_id", teamId).limit(1);
+      return { declared: true, week: currentWeek, opponentName: opponentTeam.name, doubled: Boolean(opponentRow && opponentRow.length > 0) };
     }),
     commissionerFaabBids: commissionerProcedure.input(external_exports.object({ week: external_exports.number().int().min(1).max(22), season: external_exports.number().int().min(2020).max(2100) })).query(async ({ input }) => {
       const { data, error: error46 } = await supabaseAdmin.from("faab_bids").select("id, team_id, team_name, player_id, player_name, player_pos, player_nfl_team, bid_amount, drop_player_id, drop_player_name, status, week, season, created_at").or(`week.eq.${input.week},status.eq.pending`).eq("season", input.season).order("player_name", { ascending: true }).order("bid_amount", { ascending: false });

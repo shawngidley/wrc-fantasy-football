@@ -16,6 +16,7 @@ import { supabaseAdmin } from "./supabaseAdmin";
 import { isPlayerRosteredByName, loadPlayerRows, makePlayerId, rosterPlayerForTeam } from "./rosterPlayerForTeam";
 import { resolveLineupsForWeek } from "./lineupResolution";
 import { getLineupDefaultWeek, getFaabBiddingWeek, SCHEDULE_2026 } from "../client/src/lib/scheduleData2026";
+import { ensureAutoRivalryGames } from "./autoRivalryGames";
 import { isOwnerCutWindowOpen, OWNER_CUT_WINDOW_CLOSED_MESSAGE } from "../shared/ownerCut";
 import { hasWeekKickedOff, hasPlayerTeamGameStarted } from "./nflWeekKickoffCheck";
 import { hasClearedWaiverHold } from "../shared/freeAgentCutRestriction";
@@ -1432,6 +1433,7 @@ export const appRouter = router({
       }),
     allRivalryGames: publicProcedure.query(async () => {
       const season = 2026;
+      await ensureAutoRivalryGames(season, getLineupDefaultWeek()).catch(error => console.error("[allRivalryGames] automatic rivalry games failed:", error));
       const { data: rows, error } = await supabaseAdmin
         .from("rivalry_games")
         .select("team_id, opponent_team_id, week, resolved, declared_at")
@@ -1490,6 +1492,7 @@ export const appRouter = router({
       const teamId = ctx.teamSession.teamId;
       const season = 2026;
       const currentWeek = getLineupDefaultWeek();
+      await ensureAutoRivalryGames(season, currentWeek).catch(error => console.error("[myRivalryGame] automatic rivalry games failed:", error));
       const { data: existing, error } = await supabaseAdmin
         .from("rivalry_games")
         .select("id, opponent_team_id, week, declared_at")
@@ -1534,8 +1537,17 @@ export const appRouter = router({
         declaredOpponentName = opponentTeam?.name ?? null;
       }
 
+      // Both owners have this game as their rivalry game: it pays double.
+      let doubled = false;
+      if (existing) {
+        const { data: opponentRow } = await supabaseAdmin.from("rivalry_games").select("id")
+          .eq("season", season).eq("week", existing.week)
+          .eq("team_id", existing.opponent_team_id).eq("opponent_team_id", teamId).limit(1);
+        doubled = Boolean(opponentRow && opponentRow.length > 0);
+      }
+
       return {
-        declared: existing ? { week: existing.week, opponentName: declaredOpponentName, declaredAt: existing.declared_at } : null,
+        declared: existing ? { week: existing.week, opponentName: declaredOpponentName, declaredAt: existing.declared_at, doubled } : null,
         currentWeek,
         currentWeekEligible,
         currentWeekOpponentName: opponentName,
@@ -1555,7 +1567,7 @@ export const appRouter = router({
         .eq("season", season)
         .maybeSingle();
       if (existingError) throw new Error("Unable to check rivalry game status");
-      if (existing) throw new Error("You've already used your rivalry game for this season.");
+      if (existing) throw new Error("You already have a rivalry game this season. Rivalry games you don't pick are assigned to week 14 automatically.");
 
       const scheduleWeek = SCHEDULE_2026.find(w => w.week === currentWeek && w.type === "regular");
       if (!scheduleWeek) throw new Error("The rivalry game can only be declared during a regular-season week.");
@@ -1610,7 +1622,10 @@ export const appRouter = router({
         ).catch(error => console.error("[declareRivalryGame] SMS notification failed:", error));
       }
 
-      return { declared: true, week: currentWeek, opponentName: opponentTeam.name };
+      const { data: opponentRow } = await supabaseAdmin.from("rivalry_games").select("id")
+        .eq("season", season).eq("week", currentWeek)
+        .eq("team_id", opponentTeam.id).eq("opponent_team_id", teamId).limit(1);
+      return { declared: true, week: currentWeek, opponentName: opponentTeam.name, doubled: Boolean(opponentRow && opponentRow.length > 0) };
     }),
     commissionerFaabBids: commissionerProcedure
       .input(z.object({ week: z.number().int().min(1).max(22), season: z.number().int().min(2020).max(2100) }))
