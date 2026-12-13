@@ -5,6 +5,7 @@ import { planFaabAwards, type PlannerBid } from "./faabAwardPlan";
 import { findPlayerRowByName, loadPlayerRows, rosterPlayerForTeam } from "./rosterPlayerForTeam";
 import { normalizePlayerName } from "../shared/playerNameMatch";
 import { hasClearedWaiverHold } from "../shared/freeAgentCutRestriction";
+import { FINAL_WINDOW_HARD_END } from "./faabMarketState";
 
 const ROSTER_LIMIT = 18;
 
@@ -13,6 +14,16 @@ const ROSTER_LIMIT = 18;
 // commissioner's manual "Manage Bids" award action remains the only way
 // to process bids until then.
 const AUTOMATION_START = new Date("2026-09-13T09:00:00-04:00");
+
+// Last automated award run: Thursday, December 17, 2026 at 9am ET, after which
+// the waiver wire is free pickups until kickoff and then closed for the season.
+// An end bound is needed, not just a start one: a bid whose drop player is still
+// inside the 48-hour waiver hold is HELD at award time -- left pending to carry
+// to the next run -- so a bid held at the final Thursday run would otherwise be
+// awarded at the Sunday December 20 run, putting a player on a roster after the
+// wire closed for the season. Bounded by the free window's hard end rather than
+// by the run time itself, so the December 17 run still processes normally.
+const AUTOMATION_END = FINAL_WINDOW_HARD_END;
 
 /**
  * Vercel cron schedules are fixed UTC times and don't shift for DST, but
@@ -271,6 +282,7 @@ export async function processAllPendingFaabBids(): Promise<{ awarded: AwardResul
  */
 export function shouldProcessFaabAwardNow(now = new Date()): boolean {
   if (now < AUTOMATION_START) return false;
+  if (now >= AUTOMATION_END) return false;
   return isFaabAwardWindow(now);
 }
 
@@ -279,6 +291,10 @@ export async function faabAwardSchedule(_req: Request, res: Response): Promise<v
     const now = new Date();
     if (now < AUTOMATION_START) {
       res.json({ ok: true, skipped: "before-automation-start", automationStart: AUTOMATION_START.toISOString() });
+      return;
+    }
+    if (now >= AUTOMATION_END) {
+      res.json({ ok: true, skipped: "after-final-award", finalAwardEnd: AUTOMATION_END.toISOString() });
       return;
     }
     if (!isFaabAwardWindow(now)) {

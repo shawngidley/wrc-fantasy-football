@@ -77,7 +77,7 @@ const sections = [
   },
   {
     title: "FAAB Waivers",
-    content: "$1,000 starting budget. Blind auction bidding — minimum bid $0. Waiver runs Thursday 11am ET and Sunday 11am ET. All transactions (adds, drops, trades) are recorded in the Transactions log.",
+    content: "$1,000 starting budget. Blind auction bidding — minimum bid $0. Waiver runs Thursday 9am ET and Sunday 9am ET. After the last run, Thursday December 17 at 9am ET, the waiver wire becomes free pickups, first come first served with no FAAB cost, until Thursday night kickoff of Week 15. Then it closes for the rest of the season. All transactions (adds, drops, trades) are recorded in the Transactions log.",
   },
   {
     title: "Dynasty Keepers (Protections)",

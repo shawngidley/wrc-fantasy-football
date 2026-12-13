@@ -23,6 +23,8 @@ interface InstantAddModalProps {
     pos: string;
     nflTeam: string;
   };
+  /** When the open window ends, shown at the bottom of the modal. */
+  closesAt?: string;
   onClose: () => void;
   onAdded?: () => void;
 }
@@ -34,7 +36,7 @@ type RosterPlayer = {
   nfl_team: string;
 };
 
-export default function InstantAddModal({ player, onClose, onAdded }: InstantAddModalProps) {
+export default function InstantAddModal({ player, closesAt = "1pm ET", onClose, onAdded }: InstantAddModalProps) {
   const { franchise } = useAuth();
   const [dropPlayerId, setDropPlayerId] = useState<string>("__none__");
   const [submitting, setSubmitting] = useState(false);
@@ -137,7 +139,7 @@ export default function InstantAddModal({ player, onClose, onAdded }: InstantAdd
           </div>
 
           <p className="text-xs text-slate-400 text-center">
-            Open waiver window closes at 1pm ET — first come, first served
+            Open waiver window closes at {closesAt} — first come, first served
           </p>
 
           {/* Actions */}

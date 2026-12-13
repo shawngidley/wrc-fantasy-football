@@ -624,6 +624,7 @@ export default function FreeAgents() {
   const [instantAddPlayer, setInstantAddPlayer] = useState<NFLPlayer | null>(null);
   const marketStateQuery = trpc.league.freeAgentMarketState.useQuery(undefined, { refetchInterval: 60_000 });
   const marketState = marketStateQuery.data?.state ?? "bidding";
+  const finalWindow = marketStateQuery.data?.finalWindow ?? false;
   const [activeTab, setActiveTab] = useState<"pool" | "bids" | "myBids">(savedView?.activeTab ?? "pool");
   const [ownedNames, setOwnedNames] = useState<Set<string>>(new Set());
   const [loadingOwned, setLoadingOwned] = useState(true);
@@ -1056,6 +1057,8 @@ export default function FreeAgents() {
                               <button onClick={() => setInstantAddPlayer(player as NFLPlayer)} style={{ background: "oklch(0.5 0.16 150)", color: "white", border: "none", borderRadius: 6, padding: "0.25rem 0.45rem", fontFamily: "Barlow Condensed, sans-serif", fontWeight: 700, fontSize: "0.65rem", letterSpacing: "0.03em", cursor: "pointer", display: "flex", alignItems: "center", gap: "0.2rem" }}>
                                 <UserPlus size={9} />Add
                               </button>
+                            ) : marketState === "season_closed" ? (
+                              <span style={{ fontSize: "0.6rem", color: "oklch(0.6 0.04 150)", fontFamily: "Barlow Condensed, sans-serif", fontWeight: 600 }}>Closed for season</span>
                             ) : marketState === "closed" ? (
                               <span style={{ fontSize: "0.6rem", color: "oklch(0.6 0.04 150)", fontFamily: "Barlow Condensed, sans-serif", fontWeight: 600 }}>Reopens Tue 9am</span>
                             ) : (
@@ -1155,7 +1158,16 @@ export default function FreeAgents() {
             {/* ── Free agent market state banner ── */}
             {marketState === "open_waiver" && (
               <div style={{ background: "oklch(0.94 0.08 150)", border: "1.5px solid oklch(0.65 0.16 150)", borderRadius: 10, padding: "0.75rem 1rem", marginBottom: "0.75rem", fontSize: "0.8rem", color: "oklch(0.3 0.14 150)", fontFamily: "Barlow Condensed, sans-serif" }}>
-                🟢 <strong>OPEN WAIVER WIRE</strong> — Add any player for FREE, first-come-first-served, until 1pm ET.
+                {finalWindow ? (
+                  <>🟢 <strong>FINAL FREE PICKUPS</strong> — The last FAAB run is done. Add any player for FREE, first-come-first-served, until Thursday night kickoff. Then the waiver wire closes for the season.</>
+                ) : (
+                  <>🟢 <strong>OPEN WAIVER WIRE</strong> — Add any player for FREE, first-come-first-served, until 1pm ET.</>
+                )}
+              </div>
+            )}
+            {marketState === "season_closed" && (
+              <div style={{ background: "oklch(0.94 0.02 25)", border: "1.5px solid oklch(0.7 0.06 25)", borderRadius: 10, padding: "0.75rem 1rem", marginBottom: "0.75rem", fontSize: "0.8rem", color: "oklch(0.4 0.1 25)" }}>
+                🔒 <strong>WAIVER WIRE CLOSED FOR THE SEASON</strong> — No more bids or pickups.
               </div>
             )}
             {marketState === "closed" && (
@@ -1356,6 +1368,8 @@ export default function FreeAgents() {
                             ) : (
                               <button onClick={() => setInstantAddPlayer(player)} style={{ background: "oklch(0.5 0.16 150)", color: "white", border: "none", borderRadius: 7, padding: "0.3rem 0.6rem", fontFamily: "Barlow Condensed, sans-serif", fontWeight: 700, fontSize: "0.72rem", letterSpacing: "0.04em", cursor: "pointer", display: "flex", alignItems: "center", gap: "0.25rem", justifyContent: "center" }}><UserPlus size={11} />Add</button>
                             )
+                          ) : marketState === "season_closed" ? (
+                            <span style={{ fontSize: "0.65rem", color: "oklch(0.6 0.04 150)", textAlign: "center" as const, fontFamily: "Barlow Condensed, sans-serif", fontWeight: 600 }}>Closed for season</span>
                           ) : marketState === "closed" ? (
                             <span style={{ fontSize: "0.65rem", color: "oklch(0.6 0.04 150)", textAlign: "center" as const, fontFamily: "Barlow Condensed, sans-serif", fontWeight: 600 }}>Reopens Tue 9am ET</span>
                           ) : (
@@ -1423,6 +1437,7 @@ export default function FreeAgents() {
             pos: instantAddPlayer.pos,
             nflTeam: instantAddPlayer.nflTeam,
           }}
+          closesAt={finalWindow ? "Thursday night kickoff" : "1pm ET"}
           onClose={() => setInstantAddPlayer(null)}
           onAdded={() => rosteredPlayersQuery.refetch()}
         />

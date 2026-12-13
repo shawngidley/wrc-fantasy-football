@@ -20,7 +20,7 @@ import { ensureAutoRivalryGames } from "./autoRivalryGames";
 import { isOwnerCutWindowOpen, OWNER_CUT_WINDOW_CLOSED_MESSAGE } from "../shared/ownerCut";
 import { hasWeekKickedOff, hasPlayerTeamGameStarted } from "./nflWeekKickoffCheck";
 import { hasClearedWaiverHold } from "../shared/freeAgentCutRestriction";
-import { getFreeAgentMarketState } from "./faabMarketState";
+import { resolveFreeAgentMarket } from "./freeAgentMarket";
 import { committedFaab, findSharedDropConflict, type BudgetBid } from "./faabBidValidation";
 import { sendSms } from "./twilioSms";
 import { isTradeDeadlinePassed, tradeDeadlineError } from "../shared/tradeDeadline";
@@ -857,8 +857,9 @@ export const appRouter = router({
           updatedAt: data.updated_at,
         };
       }),
-    freeAgentMarketState: publicProcedure.query(() => {
-      return { state: getFreeAgentMarketState() };
+    freeAgentMarketState: publicProcedure.query(async () => {
+      const { state, finalWindow } = await resolveFreeAgentMarket();
+      return { state, finalWindow };
     }),
     faabBidRoster: teamProcedure.query(async ({ ctx }) => {
       const teamId = ctx.teamSession.teamId;
@@ -896,9 +897,14 @@ export const appRouter = router({
         groupMaxWins: z.number().int().min(1).max(18).optional(),
       }))
       .mutation(async ({ input, ctx }) => {
-        const marketState = getFreeAgentMarketState();
+        const { state: marketState, finalWindow } = await resolveFreeAgentMarket();
+        if (marketState === "season_closed") {
+          throw new Error("The waiver wire is closed for the season.");
+        }
         if (marketState === "open_waiver") {
-          throw new Error("It's the open waiver window (Sunday 9am-1pm ET) -- add this player directly instead of bidding, no FAAB cost.");
+          throw new Error(finalWindow
+            ? "The last FAAB run is done. Free pickups are open until Thursday night kickoff -- add this player directly instead of bidding, no FAAB cost."
+            : "It's the open waiver window (Sunday 9am-1pm ET) -- add this player directly instead of bidding, no FAAB cost.");
         }
         if (marketState === "closed") {
           throw new Error("The free agent market is closed until Tuesday 9am ET.");
@@ -1326,8 +1332,12 @@ export const appRouter = router({
         dropPlayerId: z.string().min(1).max(128).nullable(),
       }))
       .mutation(async ({ input, ctx }) => {
-        if (getFreeAgentMarketState() !== "open_waiver") {
-          throw new Error("Instant adds are only available during the open waiver window (Sunday 9am-1pm ET).");
+        const { state: marketState } = await resolveFreeAgentMarket();
+        if (marketState === "season_closed") {
+          throw new Error("The waiver wire is closed for the season.");
+        }
+        if (marketState !== "open_waiver") {
+          throw new Error("Instant adds are only available during the open waiver window (Sunday 9am-1pm ET, and Thursday before week 15 until kickoff).");
         }
         // Same rule as FAAB bids: once a free agent's own game has kicked
         // off this week, they're locked for the rest of the week.

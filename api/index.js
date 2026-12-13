@@ -81449,6 +81449,14 @@ function hasClearedWaiverHold(droppedAt, now = /* @__PURE__ */ new Date()) {
 }
 
 // server/faabMarketState.ts
+var FINAL_FAAB_RUN_AT = /* @__PURE__ */ new Date("2026-12-17T09:00:00-05:00");
+var FINAL_WAIVER_WEEK = 15;
+var FINAL_WINDOW_HARD_END = /* @__PURE__ */ new Date("2026-12-18T07:00:00-05:00");
+function applySeasonEnd(base, now, finalWeekKickedOff) {
+  if (now.getTime() < FINAL_FAAB_RUN_AT.getTime()) return base;
+  if (now.getTime() >= FINAL_WINDOW_HARD_END.getTime()) return "season_closed";
+  return finalWeekKickedOff === false ? "open_waiver" : "season_closed";
+}
 function getFreeAgentMarketState(now = /* @__PURE__ */ new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
@@ -81460,6 +81468,20 @@ function getFreeAgentMarketState(now = /* @__PURE__ */ new Date()) {
   const hour2 = Number(parts.find((p) => p.type === "hour")?.value ?? -1);
   if (weekday === "Sun" && hour2 >= 9 && hour2 < 13) return "open_waiver";
   return "bidding";
+}
+
+// server/freeAgentMarket.ts
+async function resolveFreeAgentMarket(now = /* @__PURE__ */ new Date(), weekKickedOff = hasWeekKickedOff) {
+  const base = getFreeAgentMarketState(now);
+  if (now.getTime() < FINAL_FAAB_RUN_AT.getTime()) return { state: base, finalWindow: false };
+  let kickedOff;
+  try {
+    kickedOff = await weekKickedOff(FINAL_WAIVER_WEEK, 2026);
+  } catch {
+    kickedOff = void 0;
+  }
+  const state = applySeasonEnd(base, now, kickedOff);
+  return { state, finalWindow: state === "open_waiver" };
 }
 
 // server/faabBidValidation.ts
@@ -92051,8 +92073,9 @@ var appRouter = router({
         updatedAt: data.updated_at
       };
     }),
-    freeAgentMarketState: publicProcedure.query(() => {
-      return { state: getFreeAgentMarketState() };
+    freeAgentMarketState: publicProcedure.query(async () => {
+      const { state, finalWindow } = await resolveFreeAgentMarket();
+      return { state, finalWindow };
     }),
     faabBidRoster: teamProcedure.query(async ({ ctx }) => {
       const teamId = ctx.teamSession.teamId;
@@ -92080,9 +92103,12 @@ var appRouter = router({
       groupId: external_exports.union([external_exports.literal("new"), external_exports.string().min(1).max(128)]).nullable().optional(),
       groupMaxWins: external_exports.number().int().min(1).max(18).optional()
     })).mutation(async ({ input, ctx }) => {
-      const marketState = getFreeAgentMarketState();
+      const { state: marketState, finalWindow } = await resolveFreeAgentMarket();
+      if (marketState === "season_closed") {
+        throw new Error("The waiver wire is closed for the season.");
+      }
       if (marketState === "open_waiver") {
-        throw new Error("It's the open waiver window (Sunday 9am-1pm ET) -- add this player directly instead of bidding, no FAAB cost.");
+        throw new Error(finalWindow ? "The last FAAB run is done. Free pickups are open until Thursday night kickoff -- add this player directly instead of bidding, no FAAB cost." : "It's the open waiver window (Sunday 9am-1pm ET) -- add this player directly instead of bidding, no FAAB cost.");
       }
       if (marketState === "closed") {
         throw new Error("The free agent market is closed until Tuesday 9am ET.");
@@ -92334,8 +92360,12 @@ var appRouter = router({
       playerNflTeam: external_exports.string().min(1).max(8),
       dropPlayerId: external_exports.string().min(1).max(128).nullable()
     })).mutation(async ({ input, ctx }) => {
-      if (getFreeAgentMarketState() !== "open_waiver") {
-        throw new Error("Instant adds are only available during the open waiver window (Sunday 9am-1pm ET).");
+      const { state: marketState } = await resolveFreeAgentMarket();
+      if (marketState === "season_closed") {
+        throw new Error("The waiver wire is closed for the season.");
+      }
+      if (marketState !== "open_waiver") {
+        throw new Error("Instant adds are only available during the open waiver window (Sunday 9am-1pm ET, and Thursday before week 15 until kickoff).");
       }
       let playerGameStarted;
       try {
@@ -96286,6 +96316,7 @@ function planFaabAwards(bids, standingsByTeamId, hasOpenSpot) {
 // server/scheduledFaabAward.ts
 var ROSTER_LIMIT = 18;
 var AUTOMATION_START = /* @__PURE__ */ new Date("2026-09-13T09:00:00-04:00");
+var AUTOMATION_END = FINAL_WINDOW_HARD_END;
 function isFaabAwardWindow(now = /* @__PURE__ */ new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
@@ -96458,6 +96489,10 @@ async function faabAwardSchedule(_req, res) {
     const now = /* @__PURE__ */ new Date();
     if (now < AUTOMATION_START) {
       res.json({ ok: true, skipped: "before-automation-start", automationStart: AUTOMATION_START.toISOString() });
+      return;
+    }
+    if (now >= AUTOMATION_END) {
+      res.json({ ok: true, skipped: "after-final-award", finalAwardEnd: AUTOMATION_END.toISOString() });
       return;
     }
     if (!isFaabAwardWindow(now)) {
