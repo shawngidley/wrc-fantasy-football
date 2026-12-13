@@ -85,24 +85,23 @@ function choosePlayerMatch(player, candidates) {
 }
 
 async function loadByeWeeks(teams) {
-  const entries = await Promise.all(
-    [...teams].sort().map(async team => {
-      const requestTeam = team === "JAC" ? "JAX" : team;
-      const payload = await tankFetch("getNFLTeamSchedule", { teamAbv: requestTeam, season: String(SEASON) });
-      const games = Array.isArray(payload?.body?.schedule) ? payload.body.schedule : [];
-      const regularWeeks = new Set(
-        games
-          .filter(game => game?.seasonType === "Regular Season")
-          .map(game => Number(String(game?.gameWeek ?? "").match(/Week\s+(\d+)/i)?.[1]))
-          .filter(Number.isInteger),
-      );
-      const byeWeeks = Array.from({ length: 18 }, (_, index) => index + 1).filter(week => !regularWeeks.has(week));
-      if (byeWeeks.length !== 1) {
-        throw new Error(`Could not determine exactly one ${SEASON} bye week for ${team}; found ${byeWeeks.join(", ") || "none"}`);
-      }
-      return [team, byeWeeks[0]];
-    }),
-  );
+  const entries = [];
+  for (const team of [...teams].sort()) {
+    const requestTeam = team === "JAC" ? "JAX" : team;
+    const payload = await tankFetch("getNFLTeamSchedule", { teamAbv: requestTeam, season: String(SEASON) });
+    const games = Array.isArray(payload?.body?.schedule) ? payload.body.schedule : [];
+    const regularWeeks = new Set(
+      games
+        .filter(game => game?.seasonType === "Regular Season")
+        .map(game => Number(String(game?.gameWeek ?? "").match(/Week\s+(\d+)/i)?.[1]))
+        .filter(Number.isInteger),
+    );
+    const byeWeeks = Array.from({ length: 18 }, (_, index) => index + 1).filter(week => !regularWeeks.has(week));
+    if (byeWeeks.length !== 1) {
+      throw new Error(`Could not determine exactly one ${SEASON} bye week for ${team}; found ${byeWeeks.join(", ") || "none"}`);
+    }
+    entries.push([team, byeWeeks[0]]);
+  }
   return new Map(entries);
 }
 
