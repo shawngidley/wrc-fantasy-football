@@ -249,6 +249,19 @@ export default function Playoffs() {
           <p>6 teams · Weeks 15, 16 &amp; 17</p>
         </div>
 
+        {/* Bracket */}
+        <div style={{ background: "oklch(0.18 0.04 150 / 0.88)", borderRadius: 12, padding: "1rem 1rem 1.1rem", marginBottom: "1.5rem", border: "1px solid oklch(0.75 0.12 85 / 0.4)" }}>
+          <div style={{ ...labelFont, fontSize: "1rem", color: "oklch(0.82 0.16 85)", marginBottom: "0.9rem" }}>
+            {seasonOver ? "Bracket" : "Bracket if the season ended today"}
+          </div>
+          {bracketGames.length > 0 ? <Bracket games={bracketGames} /> : (
+            <div style={{ fontSize: "0.88rem", color: "rgba(255,255,255,0.8)" }}>The bracket appears once the first week of scores is final.</div>
+          )}
+          <div style={{ fontSize: "0.76rem", color: "rgba(255,255,255,0.72)", marginTop: "0.5rem", lineHeight: 1.5 }}>
+            The highest seed is the home team in each game. In Week 16 the top seed plays the lowest remaining seed. A tied playoff game goes to the higher seed.
+          </div>
+        </div>
+
         {/* Status banner */}
         <div className="wrc-card" style={{ marginBottom: "1.5rem", background: "oklch(0.22 0.04 150 / 0.85)", border: "1px solid oklch(0.75 0.12 85 / 0.6)" }}>
           <div className="wrc-card-gold-stripe" />
@@ -385,18 +398,6 @@ export default function Playoffs() {
           );
         })()}
 
-        {/* Bracket */}
-        <div style={{ background: "oklch(0.18 0.04 150 / 0.88)", borderRadius: 12, padding: "1rem 1rem 1.1rem", border: "1px solid oklch(0.75 0.12 85 / 0.4)" }}>
-          <div style={{ ...labelFont, fontSize: "1rem", color: "oklch(0.82 0.16 85)", marginBottom: "0.9rem" }}>
-            {seasonOver ? "Bracket" : "Bracket if the season ended today"}
-          </div>
-          {bracketGames.length > 0 ? <Bracket games={bracketGames} /> : (
-            <div style={{ fontSize: "0.88rem", color: "rgba(255,255,255,0.8)" }}>The bracket appears once the first week of scores is final.</div>
-          )}
-          <div style={{ fontSize: "0.76rem", color: "rgba(255,255,255,0.72)", marginTop: "0.5rem", lineHeight: 1.5 }}>
-            The highest seed is the home team in each game. In Week 16 the top seed plays the lowest remaining seed. A tied playoff game goes to the higher seed.
-          </div>
-        </div>
       </div>
     </div>
   );
