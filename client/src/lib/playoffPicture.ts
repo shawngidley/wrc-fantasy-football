@@ -254,6 +254,20 @@ export function clinchStatuses(lines: readonly TeamLine[], weeksLeft: number): M
   return result;
 }
 
+/**
+ * Has this team locked in a seed of `maxSeed` or better, whatever else happens?
+ * The same cautious test as clinchStatuses: every other team sweeps what is left,
+ * this team wins nothing more, and every tie goes against it. If it still holds
+ * the seed, it holds it. Used for "clinched the #1 seed" (maxSeed 1) and
+ * "clinched a first round bye" (maxSeed 2).
+ */
+export function clinchedSeedAtMost(lines: readonly TeamLine[], weeksLeft: number, owner: string, maxSeed: number): boolean {
+  const left = Math.max(0, weeksLeft);
+  const worst = lines.map(l => (l.owner === owner ? l : { ...l, wins: l.wins + MAX_WINS_PER_WEEK * left }));
+  const entry = seedFieldWith(worst, { against: owner }).seeds.find(s => s.line.owner === owner);
+  return Boolean(entry && entry.seed <= maxSeed);
+}
+
 export interface MagicNumbers {
   /** More wins that guarantee a playoff spot, or null if even a sweep can't guarantee one yet. */
   toClinch: number | null;

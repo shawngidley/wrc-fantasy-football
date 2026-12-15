@@ -16,6 +16,8 @@ import { PlayerNewsRow, type PlayerNewsItem } from "@/components/PlayerNewsRow";
 import { supabase } from "@/lib/supabase";
 import { SCHEDULE_2026, OWNER_TO_TEAM, getLineupDefaultWeek } from "@/lib/scheduleData2026";
 import { isPlayoffWeek } from "@/lib/playoffPicture";
+import { usePlayoffBadges } from "@/hooks/usePlayoffBadges";
+import { CLINCH_LETTER_MEANING, type ClinchLetter, type PlayoffBadge } from "@/lib/standingsBadges";
 import { Link } from "wouter";
 import { TEAM_NAME_TO_ID } from "@/pages/Lineup";
 import TeamLogo from "@/components/TeamLogo";
@@ -117,6 +119,50 @@ function gamesBack(leaderW: number, leaderL: number, teamW: number, teamL: numbe
   const gb = ((leaderW - teamW) + (teamL - leaderL)) / 2;
   if (gb === 0) return "—";
   return gb % 1 === 0 ? gb.toFixed(0) : gb.toFixed(1);
+}
+
+const LETTER_COLORS: Record<ClinchLetter, { bg: string; fg: string }> = {
+  z: { bg: "oklch(0.55 0.16 85)", fg: "white" },
+  "*": { bg: "oklch(0.42 0.12 240)", fg: "white" },
+  y: { bg: "oklch(0.38 0.15 150)", fg: "white" },
+  x: { bg: "oklch(0.88 0.06 150)", fg: "oklch(0.28 0.09 150)" },
+};
+
+/** NFL style clinch letter, plus a trophy for the champion. Renders nothing for a team with neither. */
+function PlayoffBadgeChip({ badge }: { badge: PlayoffBadge | undefined }) {
+  if (!badge || (!badge.letter && !badge.champion)) return null;
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 3, marginLeft: 6, verticalAlign: "middle" }}>
+      {badge.letter && (
+        <span
+          title={CLINCH_LETTER_MEANING[badge.letter]}
+          aria-label={CLINCH_LETTER_MEANING[badge.letter]}
+          style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 4px", borderRadius: 4, fontFamily: "Barlow Condensed, sans-serif", fontWeight: 800, fontSize: "0.72rem", lineHeight: 1, background: LETTER_COLORS[badge.letter].bg, color: LETTER_COLORS[badge.letter].fg }}
+        >
+          {badge.letter}
+        </span>
+      )}
+      {badge.champion && (
+        <span title="League champion" aria-label="League champion" style={{ fontSize: "0.8rem", lineHeight: 1 }}>&#127942;</span>
+      )}
+    </span>
+  );
+}
+
+function PlayoffBadgeLegend({ badges }: { badges: Map<string, PlayoffBadge> }) {
+  const used = new Set<ClinchLetter>();
+  let champion = false;
+  badges.forEach(b => { if (b.letter) used.add(b.letter); if (b.champion) champion = true; });
+  if (used.size === 0 && !champion) return null;
+  const order: ClinchLetter[] = ["z", "*", "y", "x"];
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem 0.9rem", justifyContent: "center", fontSize: "0.7rem", color: "rgba(255,255,255,0.85)", margin: "0 0 0.9rem", fontFamily: "Barlow Condensed, sans-serif" }}>
+      {order.filter(l => used.has(l)).map(l => (
+        <span key={l}><strong>{l}</strong> {CLINCH_LETTER_MEANING[l].replace("Clinched ", "clinched ")}</span>
+      ))}
+      {champion && <span>&#127942; league champion</span>}
+    </div>
+  );
 }
 
 function StreakBadge({ streak }: { streak: string }) {
@@ -574,6 +620,7 @@ export default function Standings() {
   const { franchise, authLoading } = useAuth();
   const [dbStandings, setDbStandings] = useState<DbStanding[]>([]);
   const [standingsLoading, setStandingsLoading] = useState(true);
+  const playoffBadges = usePlayoffBadges();
 
   useEffect(() => {
     async function loadStandings() {
@@ -651,6 +698,8 @@ export default function Standings() {
         {!authLoading && ownerKey && (
           <MatchupWidget ownerKey={ownerKey} standings={dbStandings} />
         )}
+
+        <PlayoffBadgeLegend badges={playoffBadges} />
 
         {/* Division Standings Tables */}
         {standingsLoading ? (
@@ -733,7 +782,7 @@ export default function Standings() {
                                 ) : (
                                   <div style={{ fontWeight: 700, fontSize: "0.8rem", color: "oklch(0.18 0.05 150)", lineHeight: 1.2 }}>{team.team}</div>
                                 )}
-                                <div style={{ fontSize: "0.62rem", color: "oklch(0.5 0.04 150)" }}>{team.owner}</div>
+                                <div style={{ fontSize: "0.62rem", color: "oklch(0.5 0.04 150)" }}>{team.owner}<PlayoffBadgeChip badge={playoffBadges.get(team.owner)} /></div>
                               </div>
                             </div>
                           </td>
