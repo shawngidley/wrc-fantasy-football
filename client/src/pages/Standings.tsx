@@ -121,32 +121,31 @@ function gamesBack(leaderW: number, leaderL: number, teamW: number, teamL: numbe
   return gb % 1 === 0 ? gb.toFixed(0) : gb.toFixed(1);
 }
 
-const LETTER_COLORS: Record<ClinchLetter, { bg: string; fg: string }> = {
-  z: { bg: "oklch(0.55 0.16 85)", fg: "white" },
-  "*": { bg: "oklch(0.42 0.12 240)", fg: "white" },
-  y: { bg: "oklch(0.38 0.15 150)", fg: "white" },
-  x: { bg: "oklch(0.88 0.06 150)", fg: "oklch(0.28 0.09 150)" },
+const LETTER_COLORS: Record<ClinchLetter, string> = {
+  z: "oklch(0.5 0.15 80)",
+  b: "oklch(0.42 0.13 240)",
+  y: "oklch(0.36 0.14 150)",
+  x: "oklch(0.45 0.1 150)",
 };
 
-/** NFL style clinch letter, plus a trophy for the champion. Renders nothing for a team with neither. */
-function PlayoffBadgeChip({ badge }: { badge: PlayoffBadge | undefined }) {
-  if (!badge || (!badge.letter && !badge.champion)) return null;
+/** NFL style clinch letter, shown as plain bold text in front of the team name. Nothing for a team without one. */
+function PlayoffLetter({ badge }: { badge: PlayoffBadge | undefined }) {
+  if (!badge || !badge.letter) return null;
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 3, marginLeft: 6, verticalAlign: "middle" }}>
-      {badge.letter && (
-        <span
-          title={CLINCH_LETTER_MEANING[badge.letter]}
-          aria-label={CLINCH_LETTER_MEANING[badge.letter]}
-          style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", minWidth: 16, height: 16, padding: "0 4px", borderRadius: 4, fontFamily: "Barlow Condensed, sans-serif", fontWeight: 800, fontSize: "0.72rem", lineHeight: 1, background: LETTER_COLORS[badge.letter].bg, color: LETTER_COLORS[badge.letter].fg }}
-        >
-          {badge.letter}
-        </span>
-      )}
-      {badge.champion && (
-        <span title="League champion" aria-label="League champion" style={{ fontSize: "0.8rem", lineHeight: 1 }}>&#127942;</span>
-      )}
+    <span
+      title={CLINCH_LETTER_MEANING[badge.letter]}
+      aria-label={CLINCH_LETTER_MEANING[badge.letter]}
+      style={{ fontFamily: "Barlow Condensed, sans-serif", fontWeight: 800, fontSize: "0.9rem", lineHeight: 1, color: LETTER_COLORS[badge.letter], marginRight: 4, textDecoration: "none", display: "inline-block" }}
+    >
+      {badge.letter}
     </span>
   );
+}
+
+/** Trophy for the league champion, shown after the team name. */
+function PlayoffTrophy({ badge }: { badge: PlayoffBadge | undefined }) {
+  if (!badge || !badge.champion) return null;
+  return <span title="League champion" aria-label="League champion" style={{ fontSize: "0.8rem", lineHeight: 1, marginLeft: 4 }}>&#127942;</span>;
 }
 
 function PlayoffBadgeLegend({ badges }: { badges: Map<string, PlayoffBadge> }) {
@@ -154,7 +153,7 @@ function PlayoffBadgeLegend({ badges }: { badges: Map<string, PlayoffBadge> }) {
   let champion = false;
   badges.forEach(b => { if (b.letter) used.add(b.letter); if (b.champion) champion = true; });
   if (used.size === 0 && !champion) return null;
-  const order: ClinchLetter[] = ["z", "*", "y", "x"];
+  const order: ClinchLetter[] = ["z", "b", "y", "x"];
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem 0.9rem", justifyContent: "center", fontSize: "0.7rem", color: "rgba(255,255,255,0.85)", margin: "0 0 0.9rem", fontFamily: "Barlow Condensed, sans-serif" }}>
       {order.filter(l => used.has(l)).map(l => (
@@ -775,14 +774,18 @@ export default function Standings() {
                             <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                               <TeamLogo teamName={team.team} size={28} />
                               <div>
-                                {TEAM_NAME_TO_ID[team.team] ? (
-                                  <Link href={`/lineup/${TEAM_NAME_TO_ID[team.team]}`}>
-                                    <div style={{ fontWeight: 700, fontSize: "0.8rem", color: "oklch(0.25 0.12 220)", lineHeight: 1.2, cursor: "pointer", textDecoration: "underline", textDecorationColor: "oklch(0.65 0.08 220)" }}>{team.team}</div>
-                                  </Link>
-                                ) : (
-                                  <div style={{ fontWeight: 700, fontSize: "0.8rem", color: "oklch(0.18 0.05 150)", lineHeight: 1.2 }}>{team.team}</div>
-                                )}
-                                <div style={{ fontSize: "0.62rem", color: "oklch(0.5 0.04 150)" }}>{team.owner}<PlayoffBadgeChip badge={playoffBadges.get(team.owner)} /></div>
+                                <div style={{ display: "flex", alignItems: "center" }}>
+                                  <PlayoffLetter badge={playoffBadges.get(team.owner)} />
+                                  {TEAM_NAME_TO_ID[team.team] ? (
+                                    <Link href={`/lineup/${TEAM_NAME_TO_ID[team.team]}`}>
+                                      <div style={{ fontWeight: 700, fontSize: "0.8rem", color: "oklch(0.25 0.12 220)", lineHeight: 1.2, cursor: "pointer", textDecoration: "underline", textDecorationColor: "oklch(0.65 0.08 220)" }}>{team.team}</div>
+                                    </Link>
+                                  ) : (
+                                    <div style={{ fontWeight: 700, fontSize: "0.8rem", color: "oklch(0.18 0.05 150)", lineHeight: 1.2 }}>{team.team}</div>
+                                  )}
+                                  <PlayoffTrophy badge={playoffBadges.get(team.owner)} />
+                                </div>
+                                <div style={{ fontSize: "0.62rem", color: "oklch(0.5 0.04 150)" }}>{team.owner}</div>
                               </div>
                             </div>
                           </td>
