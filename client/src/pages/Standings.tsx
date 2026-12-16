@@ -155,7 +155,7 @@ function PlayoffBadgeLegend({ badges }: { badges: Map<string, PlayoffBadge> }) {
   if (used.size === 0 && !champion) return null;
   const order: ClinchLetter[] = ["z", "b", "y", "x"];
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem 0.9rem", justifyContent: "center", fontSize: "0.7rem", color: "rgba(255,255,255,0.85)", margin: "0 0 0.9rem", fontFamily: "Barlow Condensed, sans-serif" }}>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem 0.9rem", justifyContent: "center", fontSize: "0.7rem", color: "rgba(255,255,255,0.85)", margin: "0.25rem 0 1.1rem", fontFamily: "Barlow Condensed, sans-serif" }}>
       {order.filter(l => used.has(l)).map(l => (
         <span key={l}><strong>{l}</strong> {CLINCH_LETTER_MEANING[l].replace("Clinched ", "clinched ")}</span>
       ))}
@@ -698,8 +698,6 @@ export default function Standings() {
           <MatchupWidget ownerKey={ownerKey} standings={dbStandings} />
         )}
 
-        <PlayoffBadgeLegend badges={playoffBadges} />
-
         {/* Division Standings Tables */}
         {standingsLoading ? (
           <div style={{ padding: "1rem 0" }}>
@@ -821,6 +819,8 @@ export default function Standings() {
             </div>
           );
         })}
+
+        <PlayoffBadgeLegend badges={playoffBadges} />
 
         {/* Injury Report + Player News — only when logged in */}
         {!authLoading && ownerKey && (
