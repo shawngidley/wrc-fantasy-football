@@ -1036,7 +1036,7 @@ function makeSlotPlayer(
   liveStats: import("@/hooks/useNFLLiveScores").LiveStatsMap,
   kickerEvents: KickerPlayEvent[] = [],
 ): SlotPlayer {
-  const matchup = matchupMap[player.nfl_team?.toUpperCase()] ?? null;
+  const matchup = matchupMap[normalizeNFLTeam(player.nfl_team)] ?? null;
   const status = gameStatus[normalizeNFLTeam(player.nfl_team ?? "")];
   const opponentInfo = matchup ? `${matchup.isHome ? "vs" : "@"} ${matchup.opponent}` : "";
   let gameInfo = "";
@@ -1060,7 +1060,7 @@ function makeSlotPlayer(
     name: displayName(player.name, player.position, player.nfl_team ?? ""),
     fullName: player.name,
     pos: player.position,
-    nflTeam: player.nfl_team,
+    nflTeam: normalizeNFLTeam(player.nfl_team),
     pts,
     breakdown,
     proj,

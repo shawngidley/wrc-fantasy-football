@@ -6,6 +6,7 @@
  * Results are cached in sessionStorage to avoid repeated API calls.
  */
 import { useState, useEffect } from "react";
+import { normalizeNFLTeamCode } from "@shared/nflTeamCodes";
 
 const TANK01_BASE_URL = "/api/tank01";
 
@@ -28,18 +29,13 @@ interface UseNFLMatchupsResult {
 
 const CACHE_PREFIX = "wrc_nfl_matchups_v2_";
 
-// Normalize Tank01 team abbreviations to match app's internal abbreviations
-// Tank01 uses JAX, KAN, TAM, ARZ, WAS — app uses JAC, KC, TB, ARI, WSH
-function normTeam(abv: string): string {
-  const map: Record<string, string> = {
-    JAX: "JAC",
-    KAN: "KC",
-    TAM: "TB",
-    ARZ: "ARI",
-    WAS: "WSH",
-  };
-  return map[abv] ?? abv;
-}
+// The keys of the matchup map built below are what Live Scoring's
+// makeSlotPlayer looks a rostered player's team up by, and that lookup
+// normalizes through normalizeNFLTeamCode. So the keys go through the same
+// shared function -- a second table here only has to drift from the shared one
+// for the lookup to start missing silently, and the one that used to live here
+// already had: five variants against the shared table's nine, with no trim and
+// no uppercasing.
 
 export function useNFLMatchups(week: number, season = 2026): UseNFLMatchupsResult {
   const [matchups, setMatchups] = useState<NFLMatchupMap>({});
@@ -84,8 +80,8 @@ export function useNFLMatchups(week: number, season = 2026): UseNFLMatchupsResul
         // Build bidirectional map: both home and away teams get an entry
         const map: NFLMatchupMap = {};
         for (const g of games) {
-          const away = normTeam(g.away);
-          const home = normTeam(g.home);
+          const away = normalizeNFLTeamCode(g.away);
+          const home = normalizeNFLTeamCode(g.home);
           map[away] = {
             opponent: home,
             isHome: false,
