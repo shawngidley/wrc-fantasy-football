@@ -239,3 +239,77 @@ describe("blocked and nullified field goals", () => {
     expect(events.map(e => e.outcome)).toEqual(["made", "missed"]);
   });
 });
+
+describe("blocked field goal returned for a touchdown", () => {
+  // Real shape from SF @ LAC, Week 15 (event 401873124): ESPN folds the blocked
+  // attempt into the return, names the RETURNER, and gives no kick distance.
+  // Verified against the live payload -- there is no separate "E.Pineiro ... is
+  // BLOCKED" play for it, so the blocked kick is invisible without this branch.
+  const game = (kickPlays: Array<{ id: string; text: string; type: string }>, blocked?: { yardsToEndzone?: number }) => ({
+    drives: {
+      previous: [{
+        team: { abbreviation: "SF" },
+        plays: [
+          ...kickPlays.map(p => ({ id: p.id, text: p.text, type: { text: p.type } })),
+          { id: "9", type: { text: "Blocked Field Goal Touchdown" }, text: "Donte Jackson 54 Yd Return of Blocked Field Goal (Two-Point Pass Conversion Failed)", start: blocked },
+        ],
+      }],
+    },
+  });
+  const pineiroKicks = [
+    { id: "1", type: "Field Goal Missed", text: "E.Pineiro 52 yard field goal is No Good, Hit Right Upright, Center-J.Weeks, Holder-C.Waitman." },
+    { id: "2", type: "Field Goal Good", text: "E.Pineiro 25 yard field goal is GOOD, Center-J.Weeks, Holder-C.Waitman." },
+  ];
+
+  it("charges the kicker a missed field goal, with the distance worked out from the field position", () => {
+    const events = parseEspnKickerEvents(game(pineiroKicks, { yardsToEndzone: 22 }));
+    const blocked = events.find(e => e.text.includes("Return of Blocked"));
+    // 22 to the end zone plus 18. ESPN states 52 and 25 for the other two kicks
+    // in this same game, whose yardsToEndzone are 33 and 7, so +18 and +19 --
+    // the real kick was 40 or 41, and either is far enough inside 49 that the
+    // penalty applies regardless.
+    expect(blocked).toMatchObject({ type: "fg", outcome: "missed", yards: 40 });
+    expect(getKickerEventsForPlayer(events, "Eddy Pineiro")).toContain(blocked);
+    expect(getKickerEventsForPlayer(events, "Donte Jackson")).toHaveLength(0);
+  });
+
+  it("takes 2 points off, and nothing when the kick was 50 yards or more", () => {
+    const short = parseEspnKickerEvents(game(pineiroKicks, { yardsToEndzone: 22 }));
+    const long = parseEspnKickerEvents(game(pineiroKicks, { yardsToEndzone: 40 }));
+    const base = calculateWrcKickerPoints(parseEspnKickerEvents(game(pineiroKicks, undefined)));
+    expect(calculateWrcKickerPoints(short)).toBeCloseTo(base - 2, 5);
+    expect(calculateWrcKickerPoints(long)).toBeCloseTo(base, 5);
+  });
+
+  it("does nothing when the kicker cannot be identified or the field position is missing", () => {
+    expect(parseEspnKickerEvents(game([], { yardsToEndzone: 22 }))).toHaveLength(0);
+    const events = parseEspnKickerEvents(game(pineiroKicks, undefined));
+    expect(events.some(e => e.text.includes("Return of Blocked"))).toBe(false);
+  });
+
+  it("does not guess when the team used two kickers", () => {
+    const two = [...pineiroKicks, { id: "3", type: "Field Goal Good", text: "J.Other 30 yard field goal is GOOD." }];
+    const events = parseEspnKickerEvents(game(two, { yardsToEndzone: 22 }));
+    expect(events.some(e => e.text.includes("Return of Blocked"))).toBe(false);
+  });
+
+  // The returner's team must never be charged: the play sits inside the KICKING
+  // team's drive, which is the only reason the attribution is sound.
+  it("charges the kicking team's kicker, not a kicker on the returning team", () => {
+    const summary = {
+      drives: {
+        previous: [
+          { team: { abbreviation: "LAC" }, plays: [{ id: "5", type: { text: "Field Goal Good" }, text: "C.Dicker 48 yard field goal is GOOD, Center-J.Harris, Holder-J.Scott." }] },
+          { team: { abbreviation: "SF" }, plays: [
+            ...pineiroKicks.map(p => ({ id: p.id, text: p.text, type: { text: p.type } })),
+            { id: "9", type: { text: "Blocked Field Goal Touchdown" }, text: "Donte Jackson 54 Yd Return of Blocked Field Goal (Two-Point Pass Conversion Failed)", start: { yardsToEndzone: 22 } },
+          ] },
+        ],
+      },
+    };
+    const events = parseEspnKickerEvents(summary);
+    expect(getKickerEventsForPlayer(events, "Eddy Pineiro").some(e => e.text.includes("Return of Blocked"))).toBe(true);
+    expect(getKickerEventsForPlayer(events, "Cameron Dicker").some(e => e.text.includes("Return of Blocked"))).toBe(false);
+    expect(getKickerEventsForPlayer(events, "Cameron Dicker")).toHaveLength(1);
+  });
+});

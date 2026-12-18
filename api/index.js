@@ -82485,10 +82485,12 @@ function parseEspnKickerEvents(summary) {
   const root = summary;
   const sources = [
     root.plays ?? [],
-    (root.drives?.previous ?? []).flatMap((drive) => drive.plays ?? [])
+    (root.drives?.previous ?? []).flatMap((drive) => (drive.plays ?? []).map((play) => ({ ...play, driveTeam: drive.team?.abbreviation })))
   ];
   const seen = /* @__PURE__ */ new Set();
   const events = [];
+  const kickerNamesByTeam = /* @__PURE__ */ new Map();
+  const blockedReturns = [];
   for (const source of sources) {
     const textCounts = /* @__PURE__ */ new Map();
     for (const play of source) {
@@ -82512,6 +82514,15 @@ function parseEspnKickerEvents(summary) {
           seen.add(playKey);
           events.push(event);
         }
+        if (play.driveTeam) {
+          const names = kickerNamesByTeam.get(play.driveTeam) ?? /* @__PURE__ */ new Set();
+          names.add(event.playerName);
+          kickerNamesByTeam.set(play.driveTeam, names);
+        }
+        continue;
+      }
+      if (/blocked field goal/i.test(type) && /return of blocked field goal/i.test(text)) {
+        blockedReturns.push({ play, text, playKey });
         continue;
       }
       const xpMatch = text.match(/^(.+?)\s+(?:extra point|pat)\s+is\s+(good|no good|missed)/i);
@@ -82530,6 +82541,14 @@ function parseEspnKickerEvents(summary) {
         }
       }
     }
+  }
+  for (const { play, text, playKey } of blockedReturns) {
+    const names = play.driveTeam ? kickerNamesByTeam.get(play.driveTeam) : void 0;
+    const toEndzone = play.start?.yardsToEndzone;
+    if (!names || names.size !== 1 || typeof toEndzone !== "number") continue;
+    if (seen.has(playKey)) continue;
+    seen.add(playKey);
+    events.push({ playerName: Array.from(names)[0], type: "fg", outcome: "missed", yards: toEndzone + 18, text, playKey });
   }
   return events;
 }

@@ -21,7 +21,14 @@ export type KickerPlayEvent = {
   playKey?: string;
 };
 
-type EspnPlay = { id?: string | number; text?: string; type?: { text?: string } };
+type EspnPlay = {
+  id?: string | number;
+  text?: string;
+  type?: { text?: string };
+  start?: { yardsToEndzone?: number };
+  /** Abbreviation of the team whose drive (and so whose kicker) this play belongs to. */
+  driveTeam?: string;
+};
 
 function normalName(name: string): string {
   return name.toLowerCase().replace(/[^a-z]/g, "");
@@ -32,7 +39,7 @@ function parseKickerName(raw: string): string {
 }
 
 export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
-  const root = summary as { drives?: { previous?: Array<{ plays?: EspnPlay[] }> }; plays?: EspnPlay[] };
+  const root = summary as { drives?: { previous?: Array<{ team?: { abbreviation?: string }; plays?: EspnPlay[] }> }; plays?: EspnPlay[] };
   // The same play can be listed in both arrays, so repeats are dropped -- but
   // only TRUE repeats. Two real kicks can read byte-identically: a kicker who
   // makes two field goals of the same distance with the same center and holder
@@ -55,10 +62,17 @@ export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
   // text-count branch is the fallback for a payload that omits ids.
   const sources: EspnPlay[][] = [
     root.plays ?? [],
-    (root.drives?.previous ?? []).flatMap(drive => drive.plays ?? []),
+    (root.drives?.previous ?? []).flatMap(drive =>
+      (drive.plays ?? []).map(play => ({ ...play, driveTeam: drive.team?.abbreviation }))),
   ];
   const seen = new Set<string>();
   const events: KickerPlayEvent[] = [];
+  // ESPN sometimes folds a blocked field goal that was returned for a touchdown
+  // into one play ("D.Jackson 54 Yd Return of Blocked Field Goal") that names the
+  // returner, not the kicker, and gives no kick distance. Those are held here and
+  // resolved after the loop, once we know which kicker the kicking team used.
+  const kickerNamesByTeam = new Map<string, Set<string>>();
+  const blockedReturns: { play: EspnPlay; text: string; playKey: string }[] = [];
 
   for (const source of sources) {
     const textCounts = new Map<string, number>();
@@ -99,6 +113,15 @@ export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
           playKey,
         };
         if (!seen.has(playKey)) { seen.add(playKey); events.push(event); }
+        if (play.driveTeam) {
+          const names = kickerNamesByTeam.get(play.driveTeam) ?? new Set<string>();
+          names.add(event.playerName);
+          kickerNamesByTeam.set(play.driveTeam, names);
+        }
+        continue;
+      }
+      if (/blocked field goal/i.test(type) && /return of blocked field goal/i.test(text)) {
+        blockedReturns.push({ play, text, playKey });
         continue;
       }
       const xpMatch = text.match(/^(.+?)\s+(?:extra point|pat)\s+is\s+(good|no good|missed)/i);
@@ -114,6 +137,19 @@ export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
         if (!seen.has(playKey)) { seen.add(playKey); events.push(event); }
       }
     }
+  }
+
+  // Attribute each blocked and returned kick to the kicking team's kicker when
+  // the team used exactly one (anything else would be a guess). The distance is
+  // worked out from the line of scrimmage: yards to the end zone plus 18, the
+  // constant that best matched every kick this season with a stated distance.
+  for (const { play, text, playKey } of blockedReturns) {
+    const names = play.driveTeam ? kickerNamesByTeam.get(play.driveTeam) : undefined;
+    const toEndzone = play.start?.yardsToEndzone;
+    if (!names || names.size !== 1 || typeof toEndzone !== "number") continue;
+    if (seen.has(playKey)) continue;
+    seen.add(playKey);
+    events.push({ playerName: Array.from(names)[0], type: "fg", outcome: "missed", yards: toEndzone + 18, text, playKey });
   }
   return events;
 }
