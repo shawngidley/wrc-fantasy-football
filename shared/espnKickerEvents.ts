@@ -68,7 +68,27 @@ export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
       textCounts.set(text, nth + 1);
       const playKey = play.id != null && String(play.id) !== "" ? `id:${play.id}` : `text:${text}#${nth}`;
       const type = play.type?.text?.toLowerCase() ?? "";
-      const fgMatch = text.match(/^(.+?)\s+(\d+)\s+yard field goal is\s+(good|no good|missed)/i);
+      // A kick wiped out by a penalty ("... is GOOD, NULLIFIED by Penalty ... - No Play.")
+      // never happened, and the re-kick is its own play, so skip it. Without
+      // this the nullified kick counted as a real made or missed kick: 14 such
+      // plays in 2026 weeks 1-15, 11 of them made field goals, worth about 31
+      // points of credit for kicks that officially never took place -- and the
+      // re-kick was scored as well, so the kicker was paid twice.
+      //
+      // Scoped to a kick the penalty WIPED OUT. A penalty that is DECLINED
+      // leaves the kick standing ("... is GOOD, ... Penalty on SEA-E.Jones,
+      // Leverage, declined.") and there are 31 of those, so the guard must not
+      // reach them. Both halves are load-bearing: the nullified field goals say
+      // "NULLIFIED by Penalty", while a nullified extra point and the one
+      // nullified block say only "- No Play."
+      if (/\bno play\b|\bnullified\b/i.test(text)) continue;
+      // A blocked field goal is a missed attempt, so it takes the same -2 at
+      // 49 yards or less as any other miss. ESPN writes it as
+      // "C.Santos 23 yard field goal is BLOCKED (I.Rodgers), Center-..." under
+      // type "Blocked Field Goal"; before this the word after "is" matched
+      // nothing in the alternation, so the play produced NO event at all and
+      // the kicker was never charged.
+      const fgMatch = text.match(/^(.+?)\s+(\d+)\s+yard field goal is\s+(good|no good|missed|blocked)/i);
       if (fgMatch && (type.includes("field goal") || /field goal/i.test(text))) {
         const event: KickerPlayEvent = {
           playerName: parseKickerName(fgMatch[1]),

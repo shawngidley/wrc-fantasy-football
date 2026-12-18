@@ -150,3 +150,92 @@ describe("repeated identical kicks", () => {
     expect(events.map(e => e.playKey)).toEqual(["id:1", "id:2"]);
   });
 });
+
+/**
+ * Every play text below is real, captured from ESPN's play-by-play for the 2026
+ * season (209 completed games, weeks 1-15).
+ */
+describe("blocked and nullified field goals", () => {
+  const summary = (plays: Array<{ id: string; text: string; type: string }>) =>
+    ({ drives: { previous: [{ plays: plays.map(p => ({ id: p.id, text: p.text, type: { text: p.type } })) }] } });
+
+  it("counts a blocked field goal as a missed kick", () => {
+    const events = parseEspnKickerEvents(summary([
+      { id: "1", type: "Blocked Field Goal", text: "C.Santos 23 yard field goal is BLOCKED (I.Rodgers), Center-B.Gardner, Holder-T.Taylor, recovered by CHI-T.Taylor at MIN 12." },
+    ]));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: "fg", outcome: "missed", yards: 23 });
+  });
+
+  it("charges the usual 2 point miss for a blocked kick of 49 yards or less, and nothing at 50 or more", () => {
+    const blocked = (yards: number) => parseEspnKickerEvents(summary([
+      { id: "1", type: "Blocked Field Goal", text: `A.Kicker ${yards} yard field goal is BLOCKED (X.Rusher), Center-C.Snap, Holder-H.Hold.` },
+    ]));
+    expect(calculateWrcKickerPoints(blocked(47))).toBe(-2);
+    expect(calculateWrcKickerPoints(blocked(59))).toBe(0);
+  });
+
+  it("ignores a kick nullified by a penalty, and still counts the re-kick", () => {
+    // Week 1, MIA @ LV. Before the guard, M.Gay was paid for both the wiped-out
+    // 25-yarder and the 30-yard re-kick.
+    const events = parseEspnKickerEvents(summary([
+      { id: "1", type: "Penalty", text: "M.Gay 25 yard field goal is GOOD, NULLIFIED by Penalty, Center-A.Ward, Holder-A.Cole.PENALTY on LV-C.Rogers, Offensive Offside, 5 yards, enforced at MIA 7 - No Play." },
+      { id: "2", type: "Field Goal Good", text: "M.Gay 30 yard field goal is GOOD, Center-A.Ward, Holder-A.Cole." },
+    ]));
+    expect(events).toHaveLength(1);
+    expect(events[0].yards).toBe(30);
+    expect(calculateWrcKickerPoints(events)).toBeCloseTo(3, 5);
+  });
+
+  // Week 6, BAL @ CLE: the real text never says "NULLIFIED" -- only
+  // "- No Play." -- so this is what makes that half of the guard load-bearing.
+  it("ignores a blocked kick that a penalty nullified, which says only No Play", () => {
+    const events = parseEspnKickerEvents(summary([
+      { id: "1", type: "Penalty", text: "A.Szmyt 42 yard field goal is BLOCKED (K.Martin), Center-R.Sunahara, Holder-C.Bojorquez, RECOVERED by BLT-T.Jones at BLT 23.PENALTY on BLT-K.Martin, Defensive Offside, 5 yards, enforced at BLT 23 - No Play." },
+    ]));
+    expect(events).toHaveLength(0);
+  });
+
+  it("ignores a nullified extra point, which also says only No Play", () => {
+    // Week 11, NYJ @ LAC. Parsed as a real XP before the guard.
+    const events = parseEspnKickerEvents(summary([
+      { id: "1", type: "Penalty", text: "C.Dicker extra point is GOOD, Center-J.Harris, Holder-J.Scott.\nPENALTY on LAC-C.Strange, Unnecessary Roughness, 15 yards, enforced at NYJ 15 - No Play." },
+    ]));
+    expect(events).toHaveLength(0);
+  });
+
+  // The guard's false-positive risk, and the larger group: a DECLINED penalty
+  // leaves the kick standing. 31 real plays in 2026 mention a declined penalty
+  // beside a kick that counted, so the guard must not reach them.
+  it("still counts a kick whose penalty was declined", () => {
+    const events = parseEspnKickerEvents(summary([
+      { id: "1", type: "Field Goal Good", text: "W.Lutz 53 yard field goal is GOOD, Center-M.Fraboni, Holder-J.Crawshaw.\nPenalty on SEA-E.Jones, Leverage, declined." },
+      { id: "2", type: "Field Goal Good", text: "B.Aubrey 55 yard field goal is GOOD, Center-T.Sieg, Holder-B.Anger.Penalty on PHI, Illegal Formation, declined." },
+    ]));
+    expect(events).toHaveLength(2);
+    expect(events.map(e => e.outcome)).toEqual(["made", "made"]);
+    expect(calculateWrcKickerPoints(events)).toBeCloseTo(10.8, 5);
+  });
+
+  // Across all 209 completed games of 2026, every nullified kick says
+  // "- No Play.", and nine of the fourteen also say "NULLIFIED by Penalty" --
+  // so the "nullified" half of the guard catches nothing the "no play" half
+  // does not. It is kept as insurance against ESPN's wording drifting, and
+  // pinned here so it is load-bearing rather than dead weight. This exact
+  // shape, a nullified kick with no trailing "- No Play.", was NOT observed
+  // this season; the prefix is real, the missing suffix is the hypothetical.
+  it("ignores a kick marked NULLIFIED even if the text never says No Play", () => {
+    const events = parseEspnKickerEvents(summary([
+      { id: "1", type: "Penalty", text: "M.Gay 25 yard field goal is GOOD, NULLIFIED by Penalty, Center-A.Ward, Holder-A.Cole." },
+    ]));
+    expect(events).toHaveLength(0);
+  });
+
+  it("still reads ordinary made and missed kicks", () => {
+    const events = parseEspnKickerEvents(summary([
+      { id: "1", type: "Field Goal Good", text: "A.Kicker 40 yard field goal is GOOD, Center-C.Snap, Holder-H.Hold." },
+      { id: "2", type: "Field Goal Missed", text: "A.Kicker 45 yard field goal is No Good, Wide Left, Center-C.Snap, Holder-H.Hold." },
+    ]));
+    expect(events.map(e => e.outcome)).toEqual(["made", "missed"]);
+  });
+});
