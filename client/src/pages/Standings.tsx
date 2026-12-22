@@ -17,6 +17,7 @@ import { supabase } from "@/lib/supabase";
 import { SCHEDULE_2026, OWNER_TO_TEAM, getLineupDefaultWeek } from "@/lib/scheduleData2026";
 import { isPlayoffWeek } from "@/lib/playoffPicture";
 import { usePlayoffBadges } from "@/hooks/usePlayoffBadges";
+import { shouldShowAroundTheLeague } from "@/lib/aroundTheLeaguePanel";
 import { CLINCH_LETTER_MEANING, type ClinchLetter, type PlayoffBadge } from "@/lib/standingsBadges";
 import { Link } from "wouter";
 import { TEAM_NAME_TO_ID } from "@/pages/Lineup";
@@ -231,7 +232,10 @@ function MatchupWidget({ ownerKey, standings }: { ownerKey: string; standings: D
   // median mid-week). Matches the Live Scoring scoreboard median.
   const { median: liveMedian, scoresByTeam } = useLeagueWeekMedian(ALL_TEAM_IDS, currentWeek);
 
-  if (!weekData || !matchup) return null;
+  if (!weekData) return null;
+  // An owner with no game this week (a team that lost in the playoffs, or has a
+  // bye) still sees the other games below; only their own matchup card is skipped.
+  const hasOwnGame = Boolean(matchup);
 
   const myTeamData = standings.find(t => t.team_name === myTeam);
   const oppTeamData = standings.find(t => t.team_name === oppTeam);
@@ -239,9 +243,12 @@ function MatchupWidget({ ownerKey, standings }: { ownerKey: string; standings: D
   // The other five head-to-head games this week (everything not involving
   // the viewer), each with both teams' live scores.
   const otherGames = weekData.matchups.filter(m => m[0] !== ownerKey && m[1] !== ownerKey);
+  // With no game of their own, the viewer needs the panel only once real games exist.
+  const showOtherGames = shouldShowAroundTheLeague(otherGames, hasOwnGame);
 
   return (
     <>
+    {hasOwnGame && (
     <Link href={`/live?week=${currentWeek}`} style={{ textDecoration: "none", display: "block" }}>
     <div className="wrc-card" style={{ marginBottom: "1.25rem", cursor: "pointer", transition: "box-shadow 0.15s", boxShadow: "0 1px 4px rgba(0,0,0,0.08)" }}
       onMouseEnter={e => (e.currentTarget.style.boxShadow = "0 4px 16px rgba(0,0,0,0.13)")}
@@ -287,11 +294,12 @@ function MatchupWidget({ ownerKey, standings }: { ownerKey: string; standings: D
       </div>
     </div>
     </Link>
+    )}
 
     {/* All the other games this week in one compact panel, deliberately
         smaller and centered under the matchup card, but wide enough that full
         team names show on desktop instead of truncating. Links to Live Scoring. */}
-    {otherGames.length > 0 && (
+    {showOtherGames && (
       <Link href={`/live?week=${currentWeek}`} style={{ textDecoration: "none", display: "block" }}>
         <div className="wrc-card" style={{ maxWidth: 620, margin: "0 auto 1.25rem", padding: "0.6rem 0.9rem", cursor: "pointer", boxShadow: "0 1px 3px rgba(0,0,0,0.06)", transition: "box-shadow 0.15s" }}
           onMouseEnter={e => (e.currentTarget.style.boxShadow = "0 3px 12px rgba(0,0,0,0.11)")}

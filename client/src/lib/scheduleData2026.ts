@@ -20,6 +20,14 @@
 
 export type MatchupPair = [string, string]; // [home/left owner, away/right owner]
 
+/**
+ * Stands in for a playoff game whose teams are not known yet. applyPlayoffMatchups
+ * swaps these for the real games once the bracket exists, and puts them back if a
+ * playoff week's rows go away. Exported because callers outside this file have to
+ * recognise a placeholder game -- see shouldShowAroundTheLeague.
+ */
+export const PLAYOFF_TBD = "TBD";
+
 /** Per-matchup result keyed by "week-ownerA-ownerB" (alphabetical owners) */
 export interface MatchupResult {
   week: number;
@@ -375,7 +383,7 @@ export function applyPlayoffMatchups(schedule: ScheduleWeek[], rows: readonly Pl
     const weekRows = rows.filter(row => row.week === entry.week);
     const next: MatchupPair[] = weekRows.length > 0
       ? weekRows.map(row => [row.home_owner, row.away_owner] as MatchupPair)
-      : Array.from({ length: gameCount }, () => ["TBD", "TBD"] as MatchupPair);
+      : Array.from({ length: gameCount }, () => [PLAYOFF_TBD, PLAYOFF_TBD] as MatchupPair);
     const same = next.length === entry.matchups.length
       && next.every((pair, i) => pair[0] === entry.matchups[i][0] && pair[1] === entry.matchups[i][1]);
     if (!same) {
