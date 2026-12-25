@@ -13,8 +13,9 @@
  */
 import { useState, useEffect, useRef, useCallback } from "react";
 import { type NFLMatchupMap } from "@/hooks/useNFLMatchups";
-import { calculateWrcKickerPoints, getKickerEventsForPlayer, mergeKickerEvents, parseEspnKickerEvents, type KickerPlayEvent } from "@/lib/espnKickerEvents";
-import { applyEspnDefenseTouchdowns, parseEspnDefenseSpecialTeamsTouchdowns } from "@shared/espnReturnTouchdowns";
+import { calculateWrcKickerPoints, getKickerEventsForPlayer, mergeKickerEvents, type KickerPlayEvent } from "@/lib/espnKickerEvents";
+import { collectEspnGameExtras, fetchBoxScoreBodies, type ActiveGame } from "@/lib/liveScoringFetch";
+import { applyEspnDefenseTouchdowns } from "@shared/espnReturnTouchdowns";
 import { calcFantasyPoints, type Tank01Stats } from "@/lib/scoringEngine";
 import { normalizePlayerName } from "@shared/playerNameMatch";
 import { parseEasternKickoffToUTC } from "@shared/nflKickoffTime";
@@ -252,57 +253,15 @@ export function useNFLLiveScores(
    * game that was already happening: exact field-goal distances, and the
    * authoritative count of defensive/special-teams touchdowns, which replaces
    * Tank01's unreliable one (see shared/espnReturnTouchdowns).
+   *
+   * The requests, their concurrency and their per-game error handling live in
+   * client/src/lib/liveScoringFetch.ts so they can be tested without rendering
+   * this hook.
    */
-  const fetchEspnGameExtras = useCallback(async (activeGames: Array<{ gameDate: string; home: string; away: string }>) => {
-    const events: KickerPlayEvent[] = [];
-    const defenseTouchdowns: Record<string, number> = {};
-    const seen = new Set<string>();
-    const dates = Array.from(new Set(activeGames.map(game => game.gameDate)));
-    for (const date of dates) {
-      try {
-        const scoreboard = await fetch(`/api/espn/scoreboard?dates=${date}`);
-        if (!scoreboard.ok) continue;
-        const payload = await scoreboard.json() as { events?: Array<{ id?: string; competitions?: Array<{ competitors?: Array<{ homeAway?: string; team?: { abbreviation?: string } }> }> }> };
-        for (const game of activeGames.filter(candidate => candidate.gameDate === date)) {
-          const event = payload.events?.find(candidate => {
-            const competitors = candidate.competitions?.[0]?.competitors ?? [];
-            const home = competitors.find(item => item.homeAway === "home")?.team?.abbreviation;
-            const away = competitors.find(item => item.homeAway === "away")?.team?.abbreviation;
-            return normalizeAbv(home ?? "") === game.home && normalizeAbv(away ?? "") === game.away;
-          });
-          if (!event?.id) continue;
-          const summary = await fetch(`/api/espn/summary?event=${event.id}`);
-          if (!summary.ok) continue;
-          const summaryJson = await summary.json();
-          const espnCounts = parseEspnDefenseSpecialTeamsTouchdowns(summaryJson);
-          if (espnCounts !== null) {
-            // ESPN answered, so its count is authoritative for BOTH teams in
-            // this game. A team with no D/ST touchdown has no entry in the
-            // parsed map, so seed both with 0 first -- otherwise an absent
-            // entry reads as "ESPN said nothing" and leaves Tank01's number.
-            defenseTouchdowns[game.home] = 0;
-            defenseTouchdowns[game.away] = 0;
-            espnCounts.forEach((count, espnTeam) => {
-              defenseTouchdowns[normalizeAbv(espnTeam)] = count;
-            });
-          }
-          for (const play of parseEspnKickerEvents(summaryJson)) {
-            // Scoped by game: a play from one game is never the same play as
-            // one from another, and the parser's text-count fallback key is
-            // only unique within a single payload. Stamped onto the event so
-            // that everything downstream -- above all the merge into
-            // kickerEvents state -- identifies this kick the same way instead
-            // of recomputing a key that can drift out of step with this one.
-            const key = `${event.id}|${play.playKey ?? `${play.playerName}|${play.type}|${play.outcome}|${play.yards}|${play.text}`}`;
-            if (!seen.has(key)) { seen.add(key); events.push({ ...play, playKey: key }); }
-          }
-        }
-      } catch (error) {
-        console.warn("Failed to retrieve ESPN kicker play-by-play", error);
-      }
-    }
-    return { events, defenseTouchdowns };
-  }, []);
+  const fetchEspnGameExtras = useCallback(
+    (activeGames: ActiveGame[]) => collectEspnGameExtras(activeGames, { fetchFn: fetch, normalizeAbv }),
+    [],
+  );
 
   const fetchBoxScores = useCallback(async (gameIds: string[]): Promise<boolean> => {
     if (gameIds.length === 0) {
@@ -341,16 +300,21 @@ export function useNFLLiveScores(
     const gameTeams = new Map(activeGames.map(g => [g.gameId, { home: g.home, away: g.away }]));
 
     const { events: espnEvents, defenseTouchdowns: espnDefenseTds } = await fetchEspnGameExtras(activeGames);
-    for (const gameId of activeGameIds) {
+    // Fetched with a small cap rather than one at a time, and processed in the
+    // order the game ids were given, so a batch produces exactly what a serial
+    // run produced. A game that fails is null and is skipped; the rest are
+    // unaffected, as before.
+    const boxScores = await fetchBoxScoreBodies(
+      activeGameIds,
+      gameId => `${TANK01_BASE_URL}/getNFLBoxScore?gameID=${gameId}&fantasyPoints=true&twoPointConversions=2&passYards=.04&passTD=4&passInterceptions=-3&pointsPerReception=1&carries=0&rushYards=.1&rushTD=6&fumbles=-3&receivingYards=.1&receivingTD=6&targets=0&defTD=6&fgMade=0&fgYards=.1&xpMade=1`,
+      { fetchFn: fetch },
+    );
+    for (const fetched of boxScores) {
+      if (!fetched) continue;
+      const { gameId, body } = fetched;
       try {
-        const url = `${TANK01_BASE_URL}/getNFLBoxScore?gameID=${gameId}&fantasyPoints=true&twoPointConversions=2&passYards=.04&passTD=4&passInterceptions=-3&pointsPerReception=1&carries=0&rushYards=.1&rushTD=6&fumbles=-3&receivingYards=.1&receivingTD=6&targets=0&defTD=6&fgMade=0&fgYards=.1&xpMade=1`;
-        const res = await fetch(url);
-        if (!res.ok) continue;
-        const data = await res.json();
-        const body = data?.body ?? {};
-
         // Player stats
-        const playerStats = body.playerStats ?? {};
+        const playerStats = (body.playerStats ?? {}) as Record<string, unknown>;
         for (const p of Object.values(playerStats) as Record<string, unknown>[]) {
           const name = (p.longName as string) ?? "";
           const pos  = (p.pos      as string) ?? "";
@@ -363,7 +327,7 @@ export function useNFLLiveScores(
         }
 
         // Team DST stats
-        const teamStats = body.teamStats ?? {};
+        const teamStats = (body.teamStats ?? {}) as Record<string, Record<string, string>>;
         const teams = gameTeams.get(gameId);
         for (const [homeAway, d] of Object.entries(teamStats) as [string, Record<string, string>][]) {
           const teamAbv = homeAway === "home" ? teams?.home : homeAway === "away" ? teams?.away : undefined;
