@@ -39,7 +39,10 @@ function parseKickerName(raw: string): string {
 }
 
 export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
-  const root = summary as { drives?: { previous?: Array<{ team?: { abbreviation?: string }; plays?: EspnPlay[] }> }; plays?: EspnPlay[] };
+  type EspnDriveShape = { team?: { abbreviation?: string }; plays?: EspnPlay[] };
+  const root = summary as { drives?: { previous?: EspnDriveShape[]; current?: EspnDriveShape }; plays?: EspnPlay[] };
+  const playsOf = (drives: EspnDriveShape[]): EspnPlay[] =>
+    drives.flatMap(drive => (drive.plays ?? []).map(play => ({ ...play, driveTeam: drive.team?.abbreviation })));
   // The same play can be listed in both arrays, so repeats are dropped -- but
   // only TRUE repeats. Two real kicks can read byte-identically: a kicker who
   // makes two field goals of the same distance with the same center and holder
@@ -60,10 +63,21 @@ export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
   // from the payload entirely and every one of the 126 `drives.previous[]`
   // plays carried a unique id, so the id branch is the live path and the
   // text-count branch is the fallback for a payload that omits ids.
+  //
+  // drives.current is a SEPARATE source, deliberately not concatenated onto
+  // drives.previous. ESPN mirrors the drive in progress into both arrays --
+  // sampled live during JAX @ DAL on 2026-12-28, every one of the current
+  // drive's plays was already in previous, across six samples a minute apart --
+  // so merging them into one array would list the mirrored plays twice within
+  // that array. With play ids the `seen` set absorbs that, but the text-count
+  // fallback counts repeats PER ARRAY, so a mirrored kick in a payload without
+  // ids would become "#0" and "#1" and score twice. Kept as its own array, the
+  // same play is "#0" in each, dedupes to one, and two genuinely identical
+  // kicks inside one drive still count as two.
   const sources: EspnPlay[][] = [
     root.plays ?? [],
-    (root.drives?.previous ?? []).flatMap(drive =>
-      (drive.plays ?? []).map(play => ({ ...play, driveTeam: drive.team?.abbreviation }))),
+    playsOf(root.drives?.previous ?? []),
+    playsOf(root.drives?.current ? [root.drives.current] : []),
   ];
   const seen = new Set<string>();
   const events: KickerPlayEvent[] = [];

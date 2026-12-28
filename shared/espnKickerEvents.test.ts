@@ -313,3 +313,58 @@ describe("blocked field goal returned for a touchdown", () => {
     expect(getKickerEventsForPlayer(events, "Cameron Dicker")).toHaveLength(1);
   });
 });
+
+describe("a kick in the drive ESPN still lists as current", () => {
+  const play = { id: "77", type: { text: "Field Goal Good" }, text: "C.Little 50 yard field goal is GOOD, Center-R.Center, Holder-L.Holder." };
+
+  it("counts a field goal that is still in drives.current", () => {
+    const events = parseEspnKickerEvents({ drives: { previous: [], current: { team: { abbreviation: "JAX" }, plays: [play] } } });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ outcome: "made", yards: 50 });
+    expect(calculateWrcKickerPoints(events)).toBeCloseTo(5, 5);
+  });
+
+  it("counts it once when ESPN lists the same play in both previous and current", () => {
+    const drive = { team: { abbreviation: "JAX" }, plays: [play] };
+    const events = parseEspnKickerEvents({ drives: { previous: [drive], current: drive } });
+    expect(events).toHaveLength(1);
+  });
+
+  // ESPN mirrors the drive in progress into BOTH arrays, so this is the real
+  // shape, and with no play id it is the text-count fallback that has to dedupe
+  // it. That only works while drives.current is its own source array: counting
+  // repeats per array makes the mirrored kick "#0" in each, which dedupes. Merge
+  // the two arrays into one and it becomes "#0" and "#1", and the kick scores
+  // twice -- 10 points for one 50-yarder.
+  it("counts it once even when the play carries no id", () => {
+    const noId = { type: { text: "Field Goal Good" }, text: play.text };
+    const drive = { team: { abbreviation: "JAX" }, plays: [noId] };
+    const events = parseEspnKickerEvents({ drives: { previous: [drive], current: drive } });
+    expect(events).toHaveLength(1);
+    expect(calculateWrcKickerPoints(events)).toBeCloseTo(5, 5);
+  });
+
+  // The flip side, and the reason the dedup counts per array rather than keying
+  // on text alone: two real kicks can read byte-identically.
+  it("still counts two genuinely identical kicks in one drive as two", () => {
+    const noId = { type: { text: "Field Goal Good" }, text: play.text };
+    const events = parseEspnKickerEvents({ drives: { previous: [{ team: { abbreviation: "JAX" }, plays: [noId, noId] }] } });
+    expect(events).toHaveLength(2);
+    expect(calculateWrcKickerPoints(events)).toBeCloseTo(10, 5);
+  });
+
+  it("still works when there is no current drive", () => {
+    const events = parseEspnKickerEvents({ drives: { previous: [{ team: { abbreviation: "JAX" }, plays: [play] }] } });
+    expect(events).toHaveLength(1);
+  });
+
+  it("attributes a blocked return in the current drive to the kicking team's kicker", () => {
+    const events = parseEspnKickerEvents({
+      drives: { previous: [], current: { team: { abbreviation: "JAX" }, plays: [
+        play,
+        { id: "78", type: { text: "Blocked Field Goal Touchdown" }, text: "Donte Jackson 54 Yd Return of Blocked Field Goal", start: { yardsToEndzone: 22 } },
+      ] } },
+    });
+    expect(getKickerEventsForPlayer(events, "Cam Little").map(e => e.yards)).toEqual([50, 40]);
+  });
+});
