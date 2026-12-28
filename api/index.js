@@ -82483,11 +82483,9 @@ function parseKickerName(raw) {
 }
 function parseEspnKickerEvents(summary) {
   const root = summary;
-  const playsOf = (drives) => drives.flatMap((drive) => (drive.plays ?? []).map((play) => ({ ...play, driveTeam: drive.team?.abbreviation })));
   const sources = [
     root.plays ?? [],
-    playsOf(root.drives?.previous ?? []),
-    playsOf(root.drives?.current ? [root.drives.current] : [])
+    (root.drives?.previous ?? []).flatMap((drive) => (drive.plays ?? []).map((play) => ({ ...play, driveTeam: drive.team?.abbreviation })))
   ];
   const seen = /* @__PURE__ */ new Set();
   const events = [];
