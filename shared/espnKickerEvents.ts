@@ -113,11 +113,17 @@ export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
       // 16 while the FG 2/2 badge, which comes from the provider's own totals
       // rather than from these plays, still counted it.
       //
+      // The skip to that sentence boundary is greedy, so the LAST one before
+      // the kick wins. A play can carry several: "...sacked at DEN 6 for -13
+      // yards. FUMBLES, RECOVERED by PIT-T.Watt at DEN -3. TOUCHDOWN.
+      // C.Boswell extra point is GOOD". Stopping at the first boundary that
+      // fits captured "TOUCHDOWN. C.Boswell" as the name.
+      //
       // Checked against all 883 distinct field-goal play texts of weeks 1-16:
       // this matches every one of them, and changes the name on exactly the
       // three carrying such a prefix. Yardage and outcome are untouched
       // everywhere.
-      const fgMatch = text.match(/(?:^|\.\s)\s*([A-Za-z][A-Za-z'’.\-]*(?:\s+[A-Za-z][A-Za-z'’.\-]*)?)\s+(\d+)\s+yard field goal is\s+(good|no good|missed|blocked)/i);
+      const fgMatch = text.match(/(?:[\s\S]*\.\s|^)\s*([A-Za-z][A-Za-z'’.\-]*(?:\s+[A-Za-z][A-Za-z'’.\-]*)?)\s+(\d+)\s+yard field goal is\s+(good|no good|missed|blocked)/i);
       if (fgMatch && (type.includes("field goal") || /field goal/i.test(text))) {
         const event: KickerPlayEvent = {
           playerName: parseKickerName(fgMatch[1]),
@@ -139,7 +145,22 @@ export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
         blockedReturns.push({ play, text, playKey });
         continue;
       }
-      const xpMatch = text.match(/^(.+?)\s+(?:extra point|pat)\s+is\s+(good|no good|missed)/i);
+      // Same sentence anchoring as the field goal pattern above, and for a
+      // stronger reason: ESPN almost never gives an extra point a play of its
+      // own. It appends it to the touchdown -- "(Shotgun) T.Lawrence pass short
+      // middle to A.Abdullah for 7 yards, TOUCHDOWN. C.Little extra point is
+      // GOOD, Center-R.Matiscik, ..." -- so a name anchored to the start of the
+      // text captured the entire touchdown description and matched no kicker.
+      // Nearly every extra point in the season was being parsed into an event
+      // that belonged to nobody.
+      //
+      // This does not move any score by itself: calculateWrcKickerPoints takes
+      // extra points from the provider's xpMade/xpAttempts whenever they are
+      // present, which is the case everywhere these events are scored. What it
+      // changes is that a MISSED extra point now reaches the kicker's chips,
+      // and that kickers stop carrying phantom events under a name built out of
+      // a touchdown description.
+      const xpMatch = text.match(/(?:[\s\S]*\.\s|^)\s*([A-Za-z][A-Za-z'’.\-]*(?:\s+[A-Za-z][A-Za-z'’.\-]*)?)\s+(?:extra point|pat)\s+is\s+(good|no good|missed)/i);
       if (xpMatch && (type.includes("extra point") || /extra point|\bpat\b/i.test(text))) {
         const event: KickerPlayEvent = {
           playerName: parseKickerName(xpMatch[1]),

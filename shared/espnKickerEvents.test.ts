@@ -377,3 +377,59 @@ describe("a kick whose play text starts with an eligibility report", () => {
     expect(prefixed.playerName).toBe(plain.playerName);
   });
 });
+
+/**
+ * ESPN almost never gives an extra point a play of its own: it appends it to
+ * the touchdown. Every text below is real, from 2026.
+ */
+describe("an extra point appended to the touchdown play", () => {
+  const game = (text: string, type = "Passing Touchdown") =>
+    ({ drives: { previous: [{ team: { abbreviation: "PIT" }, plays: [{ id: "1", type: { text: type }, text }] }] } });
+
+  it("credits the kicker, not the touchdown description", () => {
+    const events = parseEspnKickerEvents(game("(Shotgun) M.Rudolph pass deep left to D.Metcalf for 22 yards, TOUCHDOWN. C.Boswell extra point is GOOD, Center-C.Kuntz, Holder-C.Johnston."));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ playerName: "C. Boswell", type: "xp", outcome: "made" });
+    expect(getKickerEventsForPlayer(events, "Chris Boswell")).toHaveLength(1);
+  });
+
+  // Week 12, DEN @ PIT. Several sentences before the kick, so the anchor has
+  // to take the LAST one. Stopping at the first that fits produced the name
+  // "TOUCHDOWN. C.Boswell", which matches no kicker.
+  it("takes the last sentence boundary when the play has several", () => {
+    const events = parseEspnKickerEvents(game("(Shotgun) B.Nix sacked at DEN 6 for -13 yards. FUMBLES, RECOVERED by PIT-T.Watt at DEN -3. TOUCHDOWN. C.Boswell extra point is GOOD, Center-C.Kuntz, Holder-C.Johnston.", "Sack Opp Fumble Recovery"));
+    expect(events.map(e => e.playerName)).toEqual(["C. Boswell"]);
+    expect(getKickerEventsForPlayer(events, "Chris Boswell")).toHaveLength(1);
+  });
+
+  it("reaches the kicker through an eligibility report as well", () => {
+    const events = parseEspnKickerEvents(game("L.Newman and J.Simmons reported in as eligible.  D.Swift left end for 1 yard, TOUCHDOWN. C.Santos extra point is GOOD, Center-S.Daly, Holder-T.Taylor.", "Rushing Touchdown"));
+    expect(getKickerEventsForPlayer(events, "Cairo Santos").map(e => e.outcome)).toEqual(["made"]);
+  });
+
+  it("brings a missed extra point to the kicker, which is a 2 point penalty", () => {
+    const events = parseEspnKickerEvents(game("J.Allen left guard for 1 yard, TOUCHDOWN. T.Bass extra point is No Good, Wide Left, Center-R.Ferguson, Holder-S.Martin.", "Rushing Touchdown"));
+    expect(getKickerEventsForPlayer(events, "Tyler Bass")).toMatchObject([{ type: "xp", outcome: "missed" }]);
+    // Scored from events only; in production the provider's totals win.
+    expect(calculateWrcKickerPoints(events)).toBeCloseTo(-2, 5);
+  });
+
+  it("still takes extra points from the provider's totals when it has them", () => {
+    const events = parseEspnKickerEvents(game("J.Allen left guard for 1 yard, TOUCHDOWN. T.Bass extra point is No Good, Center-R.Ferguson, Holder-S.Martin.", "Rushing Touchdown"));
+    expect(calculateWrcKickerPoints(events, { Kicking: { xpMade: "3", xpAttempts: "3" } } as never)).toBeCloseTo(3, 5);
+  });
+
+  it("still ignores an extra point a penalty wiped out", () => {
+    const events = parseEspnKickerEvents(game("C.Dicker extra point is GOOD, Center-J.Harris, Holder-J.Scott.\nPENALTY on LAC-C.Strange, Unnecessary Roughness, 15 yards, enforced at NYJ 15 - No Play.", "Penalty"));
+    expect(events).toHaveLength(0);
+  });
+
+  // The multi-sentence anchoring must not disturb field goals, which were
+  // already correct. Both of these are real plays from the same game.
+  it("leaves field goals in the same game alone", () => {
+    expect(parseEspnKickerEvents(game(" C.Boswell 47 yard field goal is GOOD, Center-C.Kuntz, Holder-C.Johnston.", "Field Goal Good"))[0])
+      .toMatchObject({ playerName: "C. Boswell", type: "fg", outcome: "made", yards: 47 });
+    expect(parseEspnKickerEvents(game("C.Boswell 33 yard field goal is GOOD, Center-C.Kuntz, Holder-C.Johnston.", "Field Goal Good"))[0])
+      .toMatchObject({ playerName: "C. Boswell", type: "fg", outcome: "made", yards: 33 });
+  });
+});
