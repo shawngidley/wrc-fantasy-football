@@ -313,3 +313,67 @@ describe("blocked field goal returned for a touchdown", () => {
     expect(getKickerEventsForPlayer(events, "Cameron Dicker")).toHaveLength(1);
   });
 });
+
+/**
+ * ESPN prefixes a kick with any eligibility report on that down, which happens
+ * in the heavy formations used at the goal line and at the end of a half. Every
+ * text below is real, from 2026.
+ */
+describe("a kick whose play text starts with an eligibility report", () => {
+  const game = (text: string) => ({ drives: { previous: [{ team: { abbreviation: "JAX" }, plays: [{ id: "1", type: { text: "Field Goal Good" }, text }] }] } });
+
+  it("credits the kicker, not the lineman who reported eligible", () => {
+    // Week 16, JAX @ DAL: showed Cam Little 8.5 instead of 13.5.
+    const events = parseEspnKickerEvents(game("R.Hainsey reported in as eligible.  C.Little 50 yard field goal is GOOD, Center-R.Matiscik, Holder-L.Cooke."));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ playerName: "C. Little", type: "fg", outcome: "made", yards: 50 });
+    expect(getKickerEventsForPlayer(events, "Cam Little")).toHaveLength(1);
+    expect(getKickerEventsForPlayer(events, "Robert Hainsey")).toHaveLength(0);
+    expect(calculateWrcKickerPoints(events)).toBeCloseTo(5, 5);
+  });
+
+  it("handles two linemen reporting, which reads as one longer sentence", () => {
+    for (const [text, kicker, yards] of [
+      ["L.Borom and B.Miller reported in as eligible.  J.Bates 22 yard field goal is GOOD, Center-S.Daly, Holder-J.Fox.", "Jake Bates", 22],
+      ["Y.Black and T.Fautanu reported in as eligible.  C.Boswell 20 yard field goal is GOOD, Center-C.Kuntz, Holder-C.Johnston.", "Chris Boswell", 20],
+    ] as Array<[string, string, number]>) {
+      const events = parseEspnKickerEvents(game(text));
+      expect(events, text).toHaveLength(1);
+      expect(getKickerEventsForPlayer(events, kicker).map(e => e.yards), kicker).toEqual([yards]);
+    }
+  });
+
+  // The ordinary shapes must keep working -- these are the other 880 texts.
+  it("still reads a kick with no prefix, including a leading space", () => {
+    expect(parseEspnKickerEvents(game("C.Santos 23 yard field goal is BLOCKED (I.Rodgers), Center-B.Gardner, Holder-T.Taylor."))[0])
+      .toMatchObject({ playerName: "C. Santos", outcome: "missed", yards: 23 });
+    expect(parseEspnKickerEvents(game(" B.Aubrey 59 yard field goal is BLOCKED (K.Jackson), Center-T.Sieg, Holder-B.Anger."))[0])
+      .toMatchObject({ playerName: "B. Aubrey", outcome: "missed", yards: 59 });
+    expect(parseEspnKickerEvents(game("E.Pineiro 52 yard field goal is No Good, Hit Right Upright, Center-J.Weeks, Holder-C.Waitman."))[0])
+      .toMatchObject({ playerName: "E. Pineiro", outcome: "missed", yards: 52 });
+  });
+
+  // Every one of the 883 field-goal texts this season writes the kicker as
+  // "C.Little", one token. ESPN is not uniform though -- the blocked-return
+  // play it publishes reads "Donte Jackson 54 Yd Return of Blocked Field Goal",
+  // a full name -- so the pattern tolerates a second token. Pinned here so the
+  // tolerance is deliberate rather than dead weight.
+  it("reads a kicker written as a full name, with or without a prefix", () => {
+    expect(parseEspnKickerEvents(game("Cam Little 50 yard field goal is GOOD, Center-R.Matiscik, Holder-L.Cooke."))[0])
+      .toMatchObject({ playerName: "Cam Little", outcome: "made", yards: 50 });
+    expect(parseEspnKickerEvents(game("R.Hainsey reported in as eligible.  Cam Little 50 yard field goal is GOOD."))[0])
+      .toMatchObject({ playerName: "Cam Little", outcome: "made", yards: 50 });
+  });
+
+  it("still ignores a kick a penalty wiped out, prefix or not", () => {
+    expect(parseEspnKickerEvents(game("R.Hainsey reported in as eligible.  C.Little 50 yard field goal is GOOD, NULLIFIED by Penalty. - No Play."))).toHaveLength(0);
+  });
+
+  it("does not let the prefix change the yardage or the outcome", () => {
+    const plain = parseEspnKickerEvents(game("C.Little 50 yard field goal is GOOD, Center-R.Matiscik, Holder-L.Cooke."))[0];
+    const prefixed = parseEspnKickerEvents(game("R.Hainsey reported in as eligible.  C.Little 50 yard field goal is GOOD, Center-R.Matiscik, Holder-L.Cooke."))[0];
+    expect(prefixed.yards).toBe(plain.yards);
+    expect(prefixed.outcome).toBe(plain.outcome);
+    expect(prefixed.playerName).toBe(plain.playerName);
+  });
+});

@@ -102,7 +102,22 @@ export function parseEspnKickerEvents(summary: unknown): KickerPlayEvent[] {
       // type "Blocked Field Goal"; before this the word after "is" matched
       // nothing in the alternation, so the play produced NO event at all and
       // the kicker was never charged.
-      const fgMatch = text.match(/^(.+?)\s+(\d+)\s+yard field goal is\s+(good|no good|missed|blocked)/i);
+      // The kicker's name is anchored to the start of a SENTENCE, not the start
+      // of the play text. ESPN prefixes a kick with any eligibility report on
+      // that down -- "R.Hainsey reported in as eligible.  C.Little 50 yard
+      // field goal is GOOD, ..." -- which happens in the heavy formations used
+      // at the goal line and at the end of a half. A leading `.+?` swallowed
+      // that whole sentence into the name, so the event came out belonging to
+      // "R. Hainsey reported in as eligible. C. Little", matched no kicker, and
+      // the kick scored nothing: Cam Little showed 8.5 rather than 13.5 in week
+      // 16 while the FG 2/2 badge, which comes from the provider's own totals
+      // rather than from these plays, still counted it.
+      //
+      // Checked against all 883 distinct field-goal play texts of weeks 1-16:
+      // this matches every one of them, and changes the name on exactly the
+      // three carrying such a prefix. Yardage and outcome are untouched
+      // everywhere.
+      const fgMatch = text.match(/(?:^|\.\s)\s*([A-Za-z][A-Za-z'’.\-]*(?:\s+[A-Za-z][A-Za-z'’.\-]*)?)\s+(\d+)\s+yard field goal is\s+(good|no good|missed|blocked)/i);
       if (fgMatch && (type.includes("field goal") || /field goal/i.test(text))) {
         const event: KickerPlayEvent = {
           playerName: parseKickerName(fgMatch[1]),

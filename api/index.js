@@ -82500,7 +82500,7 @@ function parseEspnKickerEvents(summary) {
       const playKey = play.id != null && String(play.id) !== "" ? `id:${play.id}` : `text:${text}#${nth}`;
       const type = play.type?.text?.toLowerCase() ?? "";
       if (/\bno play\b|\bnullified\b/i.test(text)) continue;
-      const fgMatch = text.match(/^(.+?)\s+(\d+)\s+yard field goal is\s+(good|no good|missed|blocked)/i);
+      const fgMatch = text.match(/(?:^|\.\s)\s*([A-Za-z][A-Za-z'’.\-]*(?:\s+[A-Za-z][A-Za-z'’.\-]*)?)\s+(\d+)\s+yard field goal is\s+(good|no good|missed|blocked)/i);
       if (fgMatch && (type.includes("field goal") || /field goal/i.test(text))) {
         const event = {
           playerName: parseKickerName(fgMatch[1]),
